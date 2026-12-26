@@ -15,6 +15,11 @@ Vec3f rotate(const Quatf& q, const Vec3f& v) {
             v.z + q.w * tz + (q.x * ty - q.y * tx)};
 }
 
+Quatf operator*(const Quatf& a, const Quatf& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
 void Trajectory::push(const std::vector<Pose>& framePoses) {
     if (framePoses.size() != numDice_) throw std::invalid_argument("Trajectory::push: wrong number of poses");
     frames_.insert(frames_.end(), framePoses.begin(), framePoses.end());

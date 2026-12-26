@@ -21,6 +21,9 @@ struct Pose {
 
 Vec3f rotate(const Quatf& q, const Vec3f& v);
 
+// Hamilton product: rotating by (a * b) applies b first, then a.
+Quatf operator*(const Quatf& a, const Quatf& b);
+
 // Poses of every die at a fixed time step, recorded by the roll simulator and
 // replayed by the renderer.
 class Trajectory {

@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "dice/core/rng.h"
+#include "dice/sim/d6_labels.h"
+#include "dice/sim/playback.h"
 #include "dice/sim/roll_sim.h"
 #include "dice/sim/trajectory.h"
 
@@ -157,6 +159,83 @@ void testMagicHop() {
     std::printf("  found %d rolls with hops\n", found);
 }
 
+Vec3f cross(const Vec3f& a, const Vec3f& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+float dot(const Vec3f& a, const Vec3f& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+void testD6Symmetries() {
+    const auto& all = d6Symmetries();
+    CHECK(all.size() == 24);
+    bool distinct = true;
+    for (std::size_t i = 0; i < all.size(); ++i)
+        for (std::size_t j = i + 1; j < all.size(); ++j) distinct = distinct && all[i].m != all[j].m;
+    CHECK(distinct);
+
+    // The quaternion form rotates face normals exactly like the matrix.
+    for (const D6Symmetry& r : all) {
+        const Quatf q = toQuat(r);
+        CHECK(near(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w, 1.0f));
+        for (int f = 0; f < kD6FaceCount; ++f) {
+            const Vec3f n = d6FaceNormal(f);
+            const Vec3f rq = rotate(q, n);
+            const Vec3f rm{r.m[0][0] * n.x + r.m[0][1] * n.y + r.m[0][2] * n.z,
+                           r.m[1][0] * n.x + r.m[1][1] * n.y + r.m[1][2] * n.z,
+                           r.m[2][0] * n.x + r.m[2][1] * n.y + r.m[2][2] * n.z};
+            CHECK(near(rq.x, rm.x) && near(rq.y, rm.y) && near(rq.z, rm.z));
+        }
+    }
+}
+
+// Every (landed face, value) pair can be shown, and the result is still a
+// proper die: opposite faces sum to 7 and 1-2-3 keep their handedness.
+void testD6LabelAssignment() {
+    Rng rng(3);
+    for (int face = 0; face < kD6FaceCount; ++face) {
+        for (int value = 1; value <= 6; ++value) {
+            for (int trial = 0; trial < 8; ++trial) {
+                const D6Symmetry r = d6SymmetryShowing(value, face, rng);
+                CHECK(d6LabelOnFace(r, face) == value);
+                Vec3f normalOf[7];
+                for (int f = 0; f < kD6FaceCount; f += 2) {
+                    CHECK(d6LabelOnFace(r, f) + d6LabelOnFace(r, f + 1) == 7);
+                }
+                for (int f = 0; f < kD6FaceCount; ++f) normalOf[d6LabelOnFace(r, f)] = d6FaceNormal(f);
+                CHECK(dot(cross(normalOf[1], normalOf[2]), normalOf[3]) > 0.5f);
+            }
+        }
+    }
+    // The base layout itself is counterclockwise 1-2-3.
+    Vec3f base[7];
+    for (int f = 0; f < kD6FaceCount; ++f) base[d6BaseLabel(f)] = d6FaceNormal(f);
+    CHECK(dot(cross(base[1], base[2]), base[3]) > 0.5f);
+}
+
+// End to end: after playback, the mesh face pointing up carries the value.
+void testPlaybackShowsValues() {
+    const RollSimulator sim;
+    Rng values(11);
+    for (uint64_t seed = 0; seed < 40; ++seed) {
+        const RollResult roll = sim.simulate(seed, kTwoD6);
+        const std::vector<int> want{static_cast<int>(values.range(1, 6)), static_cast<int>(values.range(1, 6))};
+        RollPlayback playback(roll, d6LabelRotations(roll, want, seed));
+        CHECK(!playback.finished());
+        playback.advance(0.25f);
+        CHECK(near(playback.time(), 0.25f));
+        playback.finish();
+        CHECK(playback.finished());
+        for (std::size_t d = 0; d < 2; ++d) {
+            const TopFace meshTop = d6TopFace(playback.visualPose(d).orientation);
+            CHECK(meshTop.cosine > 0.99f);
+            CHECK(d6BaseLabel(meshTop.face) == want[d]);
+        }
+        // Label rotations are deterministic in the seed.
+        const auto a = d6LabelRotations(roll, want, seed);
+        const auto b = d6LabelRotations(roll, want, seed);
+        CHECK(std::memcmp(&a[0], &b[0], sizeof(Quatf)) == 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -166,6 +245,9 @@ int main() {
         {"deterministic replay", testDeterministic},
         {"many rolls settle in tray", testManyRolls},
         {"magic hop", testMagicHop},
+        {"d6 symmetries", testD6Symmetries},
+        {"d6 label assignment", testD6LabelAssignment},
+        {"playback shows values", testPlaybackShowsValues},
     };
     for (const auto& [name, fn] : tests) {
         const int before = g_failures;

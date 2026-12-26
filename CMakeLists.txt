@@ -60,6 +60,8 @@ if(DICE_BUILD_SIM)
   add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
 
   add_library(dice_sim STATIC
+    src/sim/d6_labels.cpp
+    src/sim/playback.cpp
     src/sim/roll_sim.cpp
     src/sim/trajectory.cpp
   )
@@ -72,6 +74,22 @@ if(DICE_BUILD_SIM)
     # overflows emscripten's 64 KB default. Jolt's own targets use 1 MB.
     target_link_options(dice_sim INTERFACE -sSTACK_SIZE=1048576)
   endif()
+endif()
+
+# --- gfx (CPU side): meshes, camera, pip atlas; no GL, testable headless -------
+if(DICE_BUILD_SIM)
+  set(GLM_BUILD_LIBRARY OFF CACHE BOOL "")
+  set(GLM_BUILD_INSTALL OFF CACHE BOOL "")
+  add_subdirectory(third_party/glm EXCLUDE_FROM_ALL)
+
+  add_library(dice_gfx_cpu STATIC
+    src/gfx/camera.cpp
+    src/gfx/mesh_data.cpp
+    src/gfx/pip_atlas.cpp
+  )
+  target_include_directories(dice_gfx_cpu PUBLIC include)
+  target_link_libraries(dice_gfx_cpu PUBLIC glm::glm-header-only)
+  target_compile_options(dice_gfx_cpu PRIVATE ${DICE_WARNINGS})
 endif()
 
 # --- headless CLI -------------------------------------------------------------
@@ -112,14 +130,19 @@ if(DICE_BUILD_GUI)
     add_subdirectory(third_party/glfw EXCLUDE_FROM_ALL)
   endif()
 
-  set(GLM_BUILD_LIBRARY OFF CACHE BOOL "")
-  set(GLM_BUILD_INSTALL OFF CACHE BOOL "")
-  add_subdirectory(third_party/glm EXCLUDE_FROM_ALL)
-
   add_subdirectory(third_party/hello_imgui EXCLUDE_FROM_ALL)
 
+  # gfx (GL side): shaders, GPU meshes, scene renderer. Uses hello_imgui's GL
+  # loader and headers.
+  add_library(dice_gfx STATIC
+    src/gfx/gl_resources.cpp
+    src/gfx/renderer.cpp
+  )
+  target_link_libraries(dice_gfx PUBLIC dice_gfx_cpu dice_sim hello_imgui)
+  target_compile_options(dice_gfx PRIVATE ${DICE_WARNINGS})
+
   hello_imgui_add_app(dice_game src/app/main.cpp)
-  target_link_libraries(dice_game PRIVATE dice_core dice_sim glm::glm-header-only)
+  target_link_libraries(dice_game PRIVATE dice_core dice_sim dice_gfx)
   target_compile_options(dice_game PRIVATE ${DICE_WARNINGS})
 
   if(EMSCRIPTEN)
@@ -154,6 +177,16 @@ if(DICE_BUILD_TESTS)
       add_test(NAME sim_tests COMMAND node $<TARGET_FILE:sim_tests>)
     else()
       add_test(NAME sim_tests COMMAND sim_tests)
+    endif()
+
+    add_executable(gfx_tests tests/gfx_tests.cpp)
+    target_link_libraries(gfx_tests PRIVATE dice_gfx_cpu)
+    target_compile_options(gfx_tests PRIVATE ${DICE_WARNINGS})
+    if(EMSCRIPTEN)
+      target_link_options(gfx_tests PRIVATE -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
+      add_test(NAME gfx_tests COMMAND node $<TARGET_FILE:gfx_tests>)
+    else()
+      add_test(NAME gfx_tests COMMAND gfx_tests)
     endif()
   endif()
 endif()
