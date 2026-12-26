@@ -2,12 +2,15 @@
 //
 //   dice_cli play  [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--interactive]
 //   dice_cli stats [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--games N]
+//   dice_cli sim   [--seed S] [--rolls N] [--verbose]      (when built with dice_sim)
 //
 // NAME is "human" or a registered bot name. Output for a given seed is meant to
 // be byte-identical across platforms (native vs emscripten/node).
 
 #include <array>
+#include <chrono>
 #include <cinttypes>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +27,10 @@
 #include "dice/core/rng.h"
 #include "stats.h"
 
+#ifdef DICE_HAVE_SIM
+#include "dice/sim/roll_sim.h"
+#endif
+
 namespace {
 
 using namespace dice;
@@ -37,6 +44,8 @@ struct Options {
     std::string p0 = "greedy";
     std::string p1 = "greedy";
     long games = 10000;
+    long rolls = 200;
+    bool verbose = false;
 };
 
 [[noreturn]] void usage(const std::string& error = {}) {
@@ -45,6 +54,7 @@ struct Options {
                  "usage:\n"
                  "  dice_cli play  [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--interactive]\n"
                  "  dice_cli stats [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--games N]\n"
+                 "  dice_cli sim   [--seed S] [--rolls N] [--verbose]\n"
                  "NAME is 'human' or one of:");
     for (const auto& n : botNames()) std::fprintf(stderr, " %s", n.c_str());
     std::fprintf(stderr, "\n");
@@ -56,7 +66,8 @@ Options parseArgs(int argc, char** argv) {
     Options o;
     o.command = argv[1];
     if (o.command == "-h" || o.command == "--help") usage();
-    if (o.command != "play" && o.command != "stats") usage("unknown command '" + o.command + "'");
+    if (o.command != "play" && o.command != "stats" && o.command != "sim")
+        usage("unknown command '" + o.command + "'");
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         auto value = [&]() -> std::string {
@@ -69,6 +80,8 @@ Options parseArgs(int argc, char** argv) {
             else if (arg == "--p0") o.p0 = value();
             else if (arg == "--p1") o.p1 = value();
             else if (arg == "--games") o.games = std::stol(value());
+            else if (arg == "--rolls") o.rolls = std::stol(value());
+            else if (arg == "--verbose") o.verbose = true;
             else if (arg == "--interactive") o.p0 = "human";
             else if (arg == "-h" || arg == "--help") usage();
             else usage("unknown option '" + arg + "'");
@@ -77,6 +90,7 @@ Options parseArgs(int argc, char** argv) {
         }
     }
     if (o.games <= 0) usage("--games must be positive");
+    if (o.rolls <= 0) usage("--rolls must be positive");
     return o;
 }
 
@@ -265,12 +279,82 @@ int cmdStats(const Options& o) {
     return 0;
 }
 
+#ifdef DICE_HAVE_SIM
+// FNV-1a over the raw bytes of every recorded pose: equal hashes on two
+// platforms mean bit-identical trajectories.
+uint64_t hashTrajectory(const sim::Trajectory& t, uint64_t h = 0xcbf29ce484222325ull) {
+    for (std::size_t f = 0; f < t.frameCount(); ++f) {
+        for (std::size_t d = 0; d < t.numDice(); ++d) {
+            unsigned char bytes[sizeof(sim::Pose)];
+            std::memcpy(bytes, &t.at(f, d), sizeof bytes);
+            for (unsigned char b : bytes) h = (h ^ b) * 0x100000001b3ull;
+        }
+    }
+    return h;
+}
+
+int cmdSim(const Options& o) {
+    const sim::RollSimulator simulator;
+    const std::vector<ShapeId> shapes{ShapeId::D6, ShapeId::D6};
+
+    std::array<uint64_t, sim::kD6FaceCount> faceCounts{};
+    std::map<std::size_t, uint64_t> hopCounts;
+    uint64_t unsettled = 0, notFlat = 0, combined = 0xcbf29ce484222325ull;
+    double totalDuration = 0, maxDuration = 0;
+
+    const auto start = std::chrono::steady_clock::now();
+    for (long r = 0; r < o.rolls; ++r) {
+        const uint64_t throwSeed = deriveSeed(o.seed, stream::kThrow, static_cast<uint64_t>(r));
+        const sim::RollResult res = simulator.simulate(throwSeed, shapes);
+        const double duration = res.trajectory.duration();
+        totalDuration += duration;
+        if (duration > maxDuration) maxDuration = duration;
+        ++hopCounts[res.hops.size()];
+        if (!res.settled) ++unsettled;
+        if (!res.allFlat) ++notFlat;
+        for (const auto& tf : res.topFace) ++faceCounts[tf.face];
+        combined = hashTrajectory(res.trajectory, combined);
+
+        if (o.verbose) {
+            std::printf("roll %4ld: %4zu frames %6.3fs hops %zu%s%s top", r, res.trajectory.frameCount(), duration,
+                        res.hops.size(), res.settled ? "" : " TIMEOUT", res.allFlat ? "" : " COCKED");
+            for (const auto& tf : res.topFace) std::printf(" %d(%.4f)", tf.face, tf.cosine);
+            std::printf(" | hash %016" PRIx64, hashTrajectory(res.trajectory));
+            for (std::size_t d = 0; d < res.trajectory.numDice(); ++d) {
+                const sim::Pose& p = res.trajectory.final(d);
+                std::printf(" | d%zu (%.3f, %.3f, %.3f)", d, p.position.x, p.position.y, p.position.z);
+            }
+            std::printf("\n");
+        }
+    }
+    const double elapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+    std::printf("sim seed=%" PRIu64 " rolls=%ld\n", o.seed, o.rolls);
+    std::printf("roll duration: mean %.3fs  max %.3fs\n", totalDuration / o.rolls, maxDuration);
+    std::printf("hops per roll:");
+    for (const auto& [hops, count] : hopCounts) std::printf("  %zu:%" PRIu64, hops, count);
+    std::printf("\nunsettled (timeout): %" PRIu64 "  not flat at end: %" PRIu64 "\n", unsettled, notFlat);
+    std::printf("physical top faces (labels are remapped later):");
+    for (int f = 0; f < sim::kD6FaceCount; ++f) std::printf("  %d:%" PRIu64, f, faceCounts[f]);
+    std::printf("\ntrajectory hash: %016" PRIx64 "\n", combined);
+    std::fprintf(stderr, "simulated %ld rolls in %.3fs (%.2f ms/roll)\n", o.rolls, elapsed, 1000 * elapsed / o.rolls);
+    return 0;
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
     const Options o = parseArgs(argc, argv);
     try {
-        return o.command == "play" ? cmdPlay(o) : cmdStats(o);
+        if (o.command == "play") return cmdPlay(o);
+        if (o.command == "stats") return cmdStats(o);
+#ifdef DICE_HAVE_SIM
+        return cmdSim(o);
+#else
+        usage("this dice_cli was built without dice_sim");
+#endif
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

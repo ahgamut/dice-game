@@ -9,6 +9,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(DICE_BUILD_CLI "Build the headless dice_cli" ON)
 option(DICE_BUILD_TESTS "Build tests" ON)
 option(DICE_BUILD_GUI "Build the dice_game GUI (hello_imgui + OpenGL)" ON)
+option(DICE_BUILD_SIM "Build the Jolt-based roll simulator" ON)
+if(DICE_BUILD_GUI AND NOT DICE_BUILD_SIM)
+  message(FATAL_ERROR "DICE_BUILD_GUI requires DICE_BUILD_SIM")
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -37,11 +41,48 @@ add_library(dice_core STATIC
 target_include_directories(dice_core PUBLIC include)
 target_compile_options(dice_core PRIVATE ${DICE_WARNINGS})
 
+# --- sim: pre-simulated dice rolls (Jolt Physics) -----------------------------
+if(DICE_BUILD_SIM)
+  # Bit-identical results natively and in WASM, so a roll can be replayed
+  # anywhere from its throw seed.
+  set(CROSS_PLATFORM_DETERMINISTIC ON CACHE BOOL "")
+  set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "")
+  set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "")
+  set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "")
+  set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "")
+  set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "")
+  set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "")
+  set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "")
+  set(ENABLE_INSTALL OFF CACHE BOOL "")
+  foreach(_jolt_compute JPH_USE_DX12 JPH_USE_VK JPH_USE_MTL JPH_USE_WGPU JPH_USE_CPU_COMPUTE)
+    set(${_jolt_compute} OFF CACHE BOOL "")
+  endforeach()
+  add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
+
+  add_library(dice_sim STATIC
+    src/sim/roll_sim.cpp
+    src/sim/trajectory.cpp
+  )
+  target_include_directories(dice_sim PUBLIC include)
+  # Jolt stays private: the sim headers expose only plain structs.
+  target_link_libraries(dice_sim PUBLIC dice_core PRIVATE Jolt)
+  target_compile_options(dice_sim PRIVATE ${DICE_WARNINGS} -ffp-contract=off)
+  if(EMSCRIPTEN)
+    # Jolt's collision code (GJK/EPA) keeps large arrays on the stack and
+    # overflows emscripten's 64 KB default. Jolt's own targets use 1 MB.
+    target_link_options(dice_sim INTERFACE -sSTACK_SIZE=1048576)
+  endif()
+endif()
+
 # --- headless CLI -------------------------------------------------------------
 if(DICE_BUILD_CLI)
   add_executable(dice_cli src/cli/main.cpp src/cli/stats.cpp)
   target_link_libraries(dice_cli PRIVATE dice_core)
   target_compile_options(dice_cli PRIVATE ${DICE_WARNINGS})
+  if(DICE_BUILD_SIM)
+    target_link_libraries(dice_cli PRIVATE dice_sim)
+    target_compile_definitions(dice_cli PRIVATE DICE_HAVE_SIM)
+  endif()
   if(EMSCRIPTEN)
     # Runnable as `node dice_cli.js ...`.
     target_link_options(dice_cli PRIVATE -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
@@ -78,7 +119,7 @@ if(DICE_BUILD_GUI)
   add_subdirectory(third_party/hello_imgui EXCLUDE_FROM_ALL)
 
   hello_imgui_add_app(dice_game src/app/main.cpp)
-  target_link_libraries(dice_game PRIVATE dice_core glm::glm-header-only)
+  target_link_libraries(dice_game PRIVATE dice_core dice_sim glm::glm-header-only)
   target_compile_options(dice_game PRIVATE ${DICE_WARNINGS})
 
   if(EMSCRIPTEN)
@@ -102,5 +143,17 @@ if(DICE_BUILD_TESTS)
     add_test(NAME core_tests COMMAND node $<TARGET_FILE:core_tests>)
   else()
     add_test(NAME core_tests COMMAND core_tests)
+  endif()
+
+  if(DICE_BUILD_SIM)
+    add_executable(sim_tests tests/sim_tests.cpp)
+    target_link_libraries(sim_tests PRIVATE dice_sim)
+    target_compile_options(sim_tests PRIVATE ${DICE_WARNINGS})
+    if(EMSCRIPTEN)
+      target_link_options(sim_tests PRIVATE -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
+      add_test(NAME sim_tests COMMAND node $<TARGET_FILE:sim_tests>)
+    else()
+      add_test(NAME sim_tests COMMAND sim_tests)
+    endif()
   endif()
 endif()
