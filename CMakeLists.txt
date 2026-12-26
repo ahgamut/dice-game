@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(DICE_BUILD_CLI "Build the headless dice_cli" ON)
 option(DICE_BUILD_TESTS "Build tests" ON)
+option(DICE_BUILD_GUI "Build the dice_game GUI (hello_imgui + OpenGL)" ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -44,6 +45,49 @@ if(DICE_BUILD_CLI)
   if(EMSCRIPTEN)
     # Runnable as `node dice_cli.js ...`.
     target_link_options(dice_cli PRIVATE -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
+  endif()
+endif()
+
+# --- GUI ----------------------------------------------------------------------
+if(DICE_BUILD_GUI)
+  # All third-party code comes from the submodules: never let hello_imgui
+  # download anything at configure time.
+  set(HELLOIMGUI_USE_GLFW3 ON CACHE BOOL "")
+  set(HELLOIMGUI_HAS_OPENGL3 ON CACHE BOOL "")
+  set(HELLOIMGUI_USE_FREETYPE OFF CACHE BOOL "")
+  set(HELLOIMGUI_DOWNLOAD_GLFW_IF_NEEDED OFF CACHE BOOL "")
+  set(HELLOIMGUI_DOWNLOAD_SDL_IF_NEEDED OFF CACHE BOOL "")
+  set(HELLOIMGUI_DOWNLOAD_FREETYPE_IF_NEEDED OFF CACHE BOOL "")
+  set(HELLOIMGUI_BUILD_DEMOS OFF CACHE BOOL "")
+  set(HELLOIMGUI_INSTALL OFF CACHE BOOL "")
+  set(HELLOIMGUI_ADD_APP_WITH_INSTALL OFF CACHE BOOL "")
+
+  if(NOT EMSCRIPTEN)
+    # Under emscripten hello_imgui uses the contrib.glfw3 port instead.
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "")
+    set(GLFW_BUILD_TESTS OFF CACHE BOOL "")
+    set(GLFW_BUILD_DOCS OFF CACHE BOOL "")
+    set(GLFW_INSTALL OFF CACHE BOOL "")
+    add_subdirectory(third_party/glfw EXCLUDE_FROM_ALL)
+  endif()
+
+  set(GLM_BUILD_LIBRARY OFF CACHE BOOL "")
+  set(GLM_BUILD_INSTALL OFF CACHE BOOL "")
+  add_subdirectory(third_party/glm EXCLUDE_FROM_ALL)
+
+  add_subdirectory(third_party/hello_imgui EXCLUDE_FROM_ALL)
+
+  hello_imgui_add_app(dice_game src/app/main.cpp)
+  target_link_libraries(dice_game PRIVATE dice_core glm::glm-header-only)
+  target_compile_options(dice_game PRIVATE ${DICE_WARNINGS})
+
+  if(EMSCRIPTEN)
+    # hello_imgui unconditionally links apps with -sUSE_SDL=2 -sASSERTIONS. We
+    # use the glfw backend, so SDL is dead weight; keep assertions for Debug only.
+    get_target_property(_dice_link_opts dice_game LINK_OPTIONS)
+    list(REMOVE_ITEM _dice_link_opts -sUSE_SDL=2 -sASSERTIONS)
+    set_target_properties(dice_game PROPERTIES LINK_OPTIONS "${_dice_link_opts}")
+    target_link_options(dice_game PRIVATE $<$<CONFIG:Debug>:-sASSERTIONS>)
   endif()
 endif()
 
