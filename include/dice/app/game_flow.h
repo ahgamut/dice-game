@@ -84,6 +84,9 @@ public:
     // False for a die nobody took this turn, once both picks are made
     // (until the next turn). It still rolls, but scores for nobody.
     bool dieInPlay(DieIndex die) const;
+    // Whether a die's numbers show: hidden on the dice nobody took from the
+    // picks until the roll's values are revealed.
+    bool labelsVisible(DieIndex die) const { return dieInPlay(die) || valuesRevealed(); }
 
     // True once this turn's values are on display (after Settling).
     bool valuesRevealed() const { return stage_ == Stage::Revealed || stage_ == Stage::GameOver; }

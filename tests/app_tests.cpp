@@ -182,12 +182,19 @@ void testFourDiceMatch() {
         return n;
     };
     CHECK(inPlay() == 2 && f.dieInPlay(2) && f.dieInPlay(f.match().dieOf(kBotPlayer)));
+    // Their numbers are hidden while the dice roll, and come back with the values.
+    auto labelled = [&] {
+        int n = 0;
+        for (DieIndex d = 0; d < 4; ++d) n += f.labelsVisible(d);
+        return n;
+    };
+    CHECK(labelled() == 2);
     f.roll();
     CHECK(f.dicePoses().size() == 4);
     CHECK(f.playback().numDice() == 4);
-    CHECK(inPlay() == 2);
+    CHECK(inPlay() == 2 && labelled() == 2);
     runUntilInput(f);
-    CHECK(f.valuesRevealed() && inPlay() == 2);
+    CHECK(f.valuesRevealed() && inPlay() == 2 && labelled() == 4);
     if (f.canNextTurn()) {
         f.nextTurn();
         CHECK(inPlay() == 4); // everything is free again

@@ -32,8 +32,7 @@ using app::kBotPlayer;
 using app::kHuman;
 using Stage = GameFlow::Stage;
 
-// Brightness of a die nobody took this turn, and how fast dice fade.
-constexpr float kDimmed = 0.45f;
+// How fast a die's numbers fade out and in.
 constexpr float kFadeSeconds = 0.12f;
 
 constexpr ImVec4 kYouColor{0.95f, 0.75f, 0.25f, 1.0f};
@@ -71,8 +70,8 @@ struct AppState {
     std::array<std::size_t, kPaletteSize> colorOrder{}; // die i gets kPalette[colorOrder[i]]
     bool randomSeed = true;
 
-    // Shown brightness per die, easing toward 1 (in play) or kDimmed.
-    std::array<float, kMaxDice> brightness{1, 1, 1, 1, 1, 1};
+    // Shown strength of each die's numbers, easing toward 1 or 0.
+    std::array<float, kMaxDice> labelStrength{1, 1, 1, 1, 1, 1};
 
     bool startScreen = true; // the start overlay is up
     bool showSettings = false;
@@ -642,10 +641,10 @@ void drawBackground(AppState& s) {
     const float dt = std::min(io.DeltaTime, 0.1f);
     s.flow.update(dt);
     const float ease = 1 - std::exp(-dt / kFadeSeconds);
-    for (std::size_t d = 0; d < s.brightness.size(); ++d) {
-        const bool inPlay = !s.flow.hasMatch() || static_cast<int>(d) >= s.flow.match().numDice() ||
-                            s.flow.dieInPlay(static_cast<DieIndex>(d));
-        s.brightness[d] += ((inPlay ? 1.0f : kDimmed) - s.brightness[d]) * ease;
+    for (std::size_t d = 0; d < s.labelStrength.size(); ++d) {
+        const bool visible = !s.flow.hasMatch() || static_cast<int>(d) >= s.flow.match().numDice() ||
+                             s.flow.labelsVisible(static_cast<DieIndex>(d));
+        s.labelStrength[d] += ((visible ? 1.0f : 0.0f) - s.labelStrength[d]) * ease;
     }
     const int w = static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x);
     const int h = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
@@ -655,7 +654,7 @@ void drawBackground(AppState& s) {
     const std::vector<DieSpec>& specs = s.flow.hasMatch() ? s.flow.settings().dice : s.pending.dice;
     for (std::size_t d = 0; d < poses.size() && d < specs.size(); ++d) {
         const DieSpec& die = specs[d];
-        dice.push_back({poses[d], toLinear(die.color), die.shape, s.brightness[d]});
+        dice.push_back({poses[d], toLinear(die.color), die.shape, s.labelStrength[d]});
     }
     s.scene.render(w, h, dice);
 }

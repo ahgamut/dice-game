@@ -83,7 +83,7 @@ uniform vec4 uOccluders[kMaxOccluders]; // xyz: center, w: radius (0 = unused)
 uniform int uCreaseAo;
 uniform vec3 uTrayInner; // half width, wall height, half depth
 uniform vec2 uViewport;
-uniform float uBrightness; // dims a die that is out of play
+uniform float uLabelStrength; // fades a die's numbers out (0) and in (1)
 
 out vec4 fragColor;
 
@@ -166,7 +166,7 @@ void main() {
         int cell = uFaceLabel[vFace];
         int columns = int(uAtlasGrid.x);
         vec2 origin = vec2(float(cell - (cell / columns) * columns), float(cell / columns));
-        ink = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / uAtlasGrid).r;
+        ink = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / uAtlasGrid).r * uLabelStrength;
         // Darken the rim of each digit so it reads as engraved.
         float rim = 4.0 * ink * (1.0 - ink);
         albedo = mix(albedo, uLabelColor, ink) * (1.0 - 0.6 * rim);
@@ -189,8 +189,6 @@ void main() {
         float fresnel = pow(1.0 - max(dot(n, v), 0.0), 5.0);
         color += uSkyColor * fresnel * uSpecular * 0.6 * ao;
     }
-
-    color *= uBrightness;
 
     // Gentle vignette toward the window corners.
     vec2 s = gl_FragCoord.xy / uViewport - 0.5;
@@ -256,7 +254,7 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     u_.trayInner = loc("uTrayInner");
     u_.viewport = loc("uViewport");
     u_.atlasGrid = loc("uAtlasGrid");
-    u_.brightness = loc("uBrightness");
+    u_.labelStrength = loc("uLabelStrength");
 
     // The atlas and the shadow map are different sampler types, so they
     // must never share a texture unit, even while one is unused.
@@ -447,7 +445,6 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
     glUniform4fv(u_.occluders, kMaxOccluders, glm::value_ptr(occluders[0]));
     glUniform1i(u_.creaseAo, options.contactShadows ? 1 : 0);
     glUniform1i(u_.useLabels, 0);
-    glUniform1f(u_.brightness, 1.0f);
     for (const Object& o : trayObjects_) drawObject(o);
 
     glUniform2f(u_.atlasGrid, static_cast<float>(kLabelAtlasColumns), static_cast<float>(kLabelAtlasRows));
@@ -461,7 +458,7 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
         glUniform4fv(u_.occluders, kMaxOccluders, glm::value_ptr(others[0]));
         const std::size_t shape = shapeIndex(dice[i].shape);
         glUniform1iv(u_.faceLabel, static_cast<GLsizei>(labelCells_[shape].size()), labelCells_[shape].data());
-        glUniform1f(u_.brightness, dice[i].brightness);
+        glUniform1f(u_.labelStrength, dice[i].labelStrength);
         drawObject({&dieMeshes_[shape], dieModels[i], dice[i].color, kPlastic, 0.55f, 80});
     }
 
