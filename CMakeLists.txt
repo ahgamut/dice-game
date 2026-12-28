@@ -86,6 +86,7 @@ if(DICE_BUILD_SIM)
     src/gfx/camera.cpp
     src/gfx/mesh_data.cpp
     src/gfx/pip_atlas.cpp
+    src/gfx/shadow.cpp
   )
   target_include_directories(dice_gfx_cpu PUBLIC include)
   target_link_libraries(dice_gfx_cpu PUBLIC glm::glm-header-only)

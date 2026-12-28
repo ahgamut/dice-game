@@ -35,7 +35,7 @@ glm::vec3 toLinear(const Rgb& c) { return {c.r * c.r, c.g * c.g, c.b * c.b}; }
 
 struct AppState {
     std::string glVersion, renderer, rendererError;
-    int depthBits = -1;
+    int depthBits = -1, samples = -1;
 
     std::vector<DieSpec> dice{standardD6("red", {0.80f, 0.12f, 0.10f}), standardD6("blue", {0.15f, 0.30f, 0.85f})};
     sim::RollConfig rollConfig;
@@ -46,7 +46,7 @@ struct AppState {
     uint64_t throwSeed = 0;
     std::vector<ValuePtr> values;
     sim::RollPlayback playback;
-    float playbackSpeed = 1.0f;
+    float playbackSpeed = 0.65f;
     double simMilliseconds = 0;
 };
 
@@ -129,10 +129,17 @@ void showHud(AppState& s) {
                     r.hops.size(), s.simMilliseconds);
     }
 
+    ImGui::BeginDisabled(!s.scene.hasShadowMap());
+    ImGui::Checkbox("shadows", &s.scene.options.shadows);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Checkbox("contact shadows", &s.scene.options.contactShadows);
+
     if (ImGui::CollapsingHeader("Graphics info")) {
         ImGui::Text("GL: %s", s.glVersion.c_str());
         ImGui::Text("Renderer: %s", s.renderer.c_str());
-        ImGui::Text("Depth bits: %d", s.depthBits);
+        ImGui::Text("Depth bits: %d, MSAA samples: %d", s.depthBits, s.samples);
+        ImGui::Text("Shadow map: %s", s.scene.hasShadowMap() ? "yes" : "unavailable");
         ImGui::Text("%.1f FPS", ImGui::GetIO().Framerate);
     }
     ImGui::End();
@@ -160,6 +167,7 @@ int main(int, char**) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH, GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE,
                                               &state.depthBits);
+        glGetIntegerv(GL_SAMPLES, &state.samples);
         state.scene.init(state.rollConfig, state.rendererError);
     };
     params.callbacks.BeforeExit = [&state] { state.scene.shutdown(); };

@@ -34,7 +34,7 @@ struct RollConfig {
     float wallHeight = 2.5f;
     float ceilingHeight = 14.0f; // invisible lid so nothing leaves the tray
 
-    float gravity = 200.0f;
+    float gravity = 180.0f; // tuned by eye together with the app's 0.65x playback
     float dt = 1.0f / 240.0f; // recorded frame interval
     int collisionSteps = 1;   // Jolt sub-steps per recorded frame
     // Jolt predicts contacts this far ahead. Landing dice move ~0.15 per

@@ -1,4 +1,4 @@
-// Tests for the GL-free graphics code (meshes, camera, pip atlas).
+// Tests for the GL-free graphics code (meshes, camera, pip atlas, light frustum).
 
 #include <cmath>
 #include <cstdio>
@@ -11,6 +11,7 @@
 #include "dice/gfx/camera.h"
 #include "dice/gfx/mesh_data.h"
 #include "dice/gfx/pip_atlas.h"
+#include "dice/gfx/shadow.h"
 
 namespace {
 
@@ -138,6 +139,49 @@ void testPipAtlas() {
     CHECK(sample(4, 0.27f, 0.5f) == 0);
 }
 
+glm::vec3 toNdc(const glm::mat4& vp, const glm::vec3& p) {
+    const glm::vec4 q = vp * glm::vec4(p, 1);
+    return glm::vec3(q) / q.w;
+}
+
+void testLightFrustum() {
+    // The renderer's setup: tray plus table margin receive, the tray volume
+    // up to the invisible ceiling casts.
+    const Aabb receivers{{-10.1f, -0.3f, -8.1f}, {10.1f, 2.5f, 8.1f}};
+    const Aabb casters{{-7.6f, -0.3f, -5.6f}, {7.6f, 14.0f, 5.6f}};
+    for (const glm::vec3& dir : {glm::vec3(-0.35f, 1, 0.45f), glm::vec3(0, 1, 0), glm::vec3(0.8f, 0.5f, -0.2f)}) {
+        const LightFrustum f = fitLightFrustum(dir, receivers, casters);
+        const glm::mat4 vp = f.viewProjection();
+        const glm::vec3 l = glm::normalize(dir);
+        auto inside = [](const glm::vec3& p) { return glm::all(glm::lessThanEqual(glm::abs(p), glm::vec3(1 + 1e-4f))); };
+
+        glm::vec2 lo(1e9f), hi(-1e9f);
+        bool receiversInside = true, castersInDepth = true;
+        for (int i = 0; i < 8; ++i) {
+            auto corner = [i](const Aabb& b) {
+                return glm::vec3(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z);
+            };
+            const glm::vec3 r = toNdc(vp, corner(receivers));
+            receiversInside = receiversInside && inside(r);
+            lo = glm::min(lo, glm::vec2(r));
+            hi = glm::max(hi, glm::vec2(r));
+            castersInDepth = castersInDepth && std::fabs(toNdc(vp, corner(casters)).z) <= 1;
+        }
+        CHECK(receiversInside);
+        CHECK(castersInDepth);
+        // The footprint is tight: receivers reach every edge of the map.
+        CHECK(lo.x < -0.999f && lo.y < -0.999f && hi.x > 0.999f && hi.y > 0.999f);
+
+        // Orthographic along the light: moving toward the light keeps the
+        // map position and decreases depth (closer to the light).
+        const glm::vec3 a = toNdc(vp, {1, 0, 2}), b = toNdc(vp, glm::vec3(1, 0, 2) + 3.0f * l);
+        CHECK(glm::length(glm::vec2(a) - glm::vec2(b)) < 1e-4f);
+        CHECK(b.z < a.z);
+        // A die resting on the felt sits in front of the felt under it.
+        CHECK(toNdc(vp, {0, 1, 0}).z < toNdc(vp, glm::vec3(0, 1, 0) - (1 / l.y) * l).z);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -146,6 +190,7 @@ int main() {
         {"box", testBox},
         {"camera fits tray", testCameraFitsTray},
         {"pip atlas", testPipAtlas},
+        {"light frustum", testLightFrustum},
     };
     for (const auto& [name, fn] : tests) {
         const int before = g_failures;
