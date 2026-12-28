@@ -4,6 +4,10 @@ A two-player dice game in C++17: you against a bot, with dice that tumble in
 3D. It builds as a native desktop app (GLFW + OpenGL 3.3) and for the web
 (Emscripten + WebGL 2).
 
+Try the WASM version of the game here: https://ahgamut.github.io/dice-game
+
+![](./assets/game_screenshot.png)
+
 ## Rules
 
 There are 2 to 6 dice on the table (d4, d6, d8, d10, d12, d20; the d10 shows
