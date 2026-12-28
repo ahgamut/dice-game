@@ -339,4 +339,124 @@ RollResult RollSimulator::run(uint64_t throwSeed, const std::vector<ShapeId>& sh
     return result;
 }
 
+std::vector<Pose> gridLayout(const RollConfig& c, const std::vector<ShapeId>& shapes, Vec3f* gridExtent) {
+    const std::size_t n = shapes.size();
+    const std::size_t columns = n <= 3 ? n : 3;
+    const std::size_t rows = (n + columns - 1) / columns;
+    const float spacing = 2.4f * c.dieEdge;
+    std::vector<Pose> poses(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t row = i / columns, inRow = row + 1 < rows ? columns : n - row * columns;
+        const float x = (static_cast<float>(i % columns) - static_cast<float>(inRow - 1) / 2) * spacing;
+        const float z = (static_cast<float>(row) - static_cast<float>(rows - 1) / 2) * spacing;
+        poses[i].position = {x, shapeGeometry(shapes[i]).restHeight() * c.dieEdge, z};
+    }
+    if (gridExtent)
+        *gridExtent = {(static_cast<float>(columns) - 1) / 2 * spacing + spacing / 2, 0,
+                       (static_cast<float>(rows) - 1) / 2 * spacing + spacing / 2};
+    return poses;
+}
+
+namespace {
+
+Quatf mul(const Quatf& a, const Quatf& b) { return a * b; }
+Quatf conjugate(const Quatf& q) { return {-q.x, -q.y, -q.z, q.w}; }
+Quatf axisAngle(const Vec3f& axis, float angle) {
+    const float s = std::sin(angle / 2);
+    return {axis.x * s, axis.y * s, axis.z * s, std::cos(angle / 2)};
+}
+Quatf slerpQ(const Quatf& a, Quatf b, float t) {
+    float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    if (d < 0) {
+        b = {-b.x, -b.y, -b.z, -b.w};
+        d = -d;
+    }
+    float wa = 1 - t, wb = t;
+    if (d < 0.9995f) {
+        const float angle = std::acos(d), s = std::sin(angle);
+        wa = std::sin((1 - t) * angle) / s;
+        wb = std::sin(t * angle) / s;
+    }
+    Quatf q{wa * a.x + wb * b.x, wa * a.y + wb * b.y, wa * a.z + wb * b.z, wa * a.w + wb * b.w};
+    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    return {q.x / n, q.y / n, q.z / n, q.w / n};
+}
+// Shortest rotation taking unit vector a onto unit vector b.
+Quatf fromTo(const Vec3f& a, const Vec3f& b) {
+    const Vec3f c{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    const float d = a.x * b.x + a.y * b.y + a.z * b.z;
+    if (d < -0.9999f) return {1, 0, 0, 0}; // opposite: half a turn about x (fine for +-Y)
+    Quatf q{c.x, c.y, c.z, 1 + d};
+    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    return {q.x / n, q.y / n, q.z / n, q.w / n};
+}
+
+} // namespace
+
+RollResult spinInPlace(const RollConfig& c, uint64_t throwSeed, const std::vector<ShapeId>& shapes,
+                       const std::vector<Pose>& start, const std::vector<Pose>& targets) {
+    if (start.size() != shapes.size() || targets.size() != shapes.size())
+        throw std::invalid_argument("spinInPlace: one start and target pose per die");
+    // Cosmetic animation (no physics): libm trig is fine here, the values
+    // are decided by the RNG elsewhere.
+    Rng rng(throwSeed);
+    const std::size_t n = shapes.size();
+    struct Spin {
+        Quatf from, to;  // start (pre-wound by the extra turns) and final orientation
+        Vec3f axis;
+        float turns;     // extra rotation, radians
+        float seconds;
+        float hop;
+    };
+    std::vector<Spin> spins(n);
+    float longest = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const ShapeGeometry& g = shapeGeometry(shapes[i]);
+        // Land flat on a random reading, turned about the vertical at random.
+        const auto reading = static_cast<std::size_t>(rng.below(g.readings.size()));
+        const float yaw = static_cast<float>(rng.uniform(0, 6.283185307179586));
+        const Quatf land = mul(axisAngle({0, 1, 0}, yaw), fromTo(g.readings[reading], {0, 1, 0}));
+        Vec3f axis{static_cast<float>(rng.uniform(-1, 1)), static_cast<float>(rng.uniform(-1, 1)),
+                   static_cast<float>(rng.uniform(-1, 1))};
+        const float len = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+        axis = len > 1e-3f ? Vec3f{axis.x / len, axis.y / len, axis.z / len} : Vec3f{0, 0, 1};
+        Spin s;
+        s.to = land;
+        s.axis = axis;
+        s.turns = static_cast<float>(rng.uniform(3.0, 5.0)) * 6.283185307f;
+        s.seconds = static_cast<float>(rng.uniform(0.9, 1.3));
+        s.hop = static_cast<float>(rng.uniform(0.8, 1.4)) * c.dieEdge;
+        // Unwind the extra turns from the start, so frame 0 is exactly it.
+        s.from = mul(conjugate(axisAngle(axis, s.turns)), start[i].orientation);
+        spins[i] = s;
+        longest = std::max(longest, s.seconds);
+    }
+
+    RollResult result;
+    result.trajectory = Trajectory(c.dt, n);
+    const auto frames = static_cast<std::size_t>(std::ceil(longest / c.dt)) + 1;
+    for (std::size_t f = 0; f < frames; ++f) {
+        std::vector<Pose> poses(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const Spin& s = spins[i];
+            const float t = std::min(1.0f, static_cast<float>(f) * c.dt / s.seconds);
+            const float e = 1 - (1 - t) * (1 - t) * (1 - t); // ease out
+            if (f == 0) {
+                poses[i] = start[i];
+                continue;
+            }
+            const Vec3f& a = start[i].position;
+            const Vec3f& b = targets[i].position;
+            poses[i].position = {a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e + s.hop * 4 * t * (1 - t),
+                                 a.z + (b.z - a.z) * e};
+            poses[i].orientation = t >= 1 ? s.to : mul(axisAngle(s.axis, s.turns * (1 - e)), slerpQ(s.from, s.to, e));
+        }
+        result.trajectory.push(poses);
+    }
+    for (std::size_t i = 0; i < n; ++i) result.top.push_back(topReading(shapeGeometry(shapes[i]), spins[i].to));
+    result.settled = true;
+    result.allFlat = true;
+    return result;
+}
+
 } // namespace dice::sim

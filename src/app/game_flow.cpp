@@ -70,6 +70,7 @@ void GameFlow::newMatch(const GameSettings& settings) {
 
     settings_ = settings;
     if (shapes() != oldShapes) rest_ = waitingDice(rollConfig(), shapes());
+    if (compact_) moveRestToGrid();
     MatchConfig config;
     config.seed = settings.seed;
     config.targetScore = settings.targetScore;
@@ -134,7 +135,9 @@ void GameFlow::roll() {
         startLabels.push_back(d.labels);
     }
     const auto clock = std::chrono::steady_clock::now();
-    sim::RollResult result = simulator_.simulateFrom(request.throwSeed, diceShapes, start);
+    sim::RollResult result = compact_ ? sim::spinInPlace(rollConfig(), request.throwSeed, diceShapes, start,
+                                                         sim::gridLayout(rollConfig(), diceShapes))
+                                      : simulator_.simulateFrom(request.throwSeed, diceShapes, start);
     simMilliseconds_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - clock).count();
     auto rotations = sim::labelRotations(result, diceShapes, labels, request.throwSeed);
     std::vector<float> swapTimes;
@@ -146,11 +149,29 @@ void GameFlow::roll() {
 void GameFlow::nextTurn() {
     if (!canNextTurn()) throw std::logic_error(std::string("GameFlow::nextTurn in stage ") + stageName(stage_));
     rest_ = landedDice();
+    if (compact_) moveRestToGrid();
     match_->nextTurn();
     startTurn();
 }
 
 void GameFlow::setRollConfig(const sim::RollConfig& config) { simulator_ = sim::RollSimulator(config); }
+
+bool GameFlow::atRest() const {
+    return !match_ || (stage_ != Stage::Rolling && stage_ != Stage::Settling && stage_ != Stage::Applying &&
+                       stage_ != Stage::Revealed && stage_ != Stage::GameOver);
+}
+
+void GameFlow::moveRestToGrid() {
+    const std::vector<sim::Pose> grid = sim::gridLayout(rollConfig(), shapes());
+    for (std::size_t i = 0; i < rest_.size() && i < grid.size(); ++i) rest_[i].physical.position = grid[i].position;
+}
+
+void GameFlow::setCompact(bool compact) {
+    if (compact == compact_) return;
+    compact_ = compact;
+    // Dice lying still go to their spots now (after a roll, at the next turn).
+    if (compact_ && atRest()) moveRestToGrid();
+}
 
 void GameFlow::update(float seconds) {
     if (!match_ || seconds <= 0) return;

@@ -93,4 +93,17 @@ private:
 // first roll of a game.
 std::vector<Pose> restingLayout(const RollConfig& config, const std::vector<ShapeId>& shapes);
 
+// Fixed spots for compact screens (phones): a grid of up to 3 columns
+// centered on the tray, dice lying flat. `gridExtent` gets the half-size
+// (x, z) of the area they cover.
+std::vector<Pose> gridLayout(const RollConfig& config, const std::vector<ShapeId>& shapes, Vec3f* gridExtent = nullptr);
+
+// A roll without physics, for compact screens: each die hops and spins in
+// place (moving from `start` to its spot in `targets` if they differ) and
+// lands flat on a random face. Frame 0 is exactly `start`; the result reads
+// like a simulated one (settled, flat, top readings), so playback and
+// relabeling work unchanged. Deterministic in throwSeed.
+RollResult spinInPlace(const RollConfig& config, uint64_t throwSeed, const std::vector<ShapeId>& shapes,
+                       const std::vector<Pose>& start, const std::vector<Pose>& targets);
+
 } // namespace dice::sim

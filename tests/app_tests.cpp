@@ -328,6 +328,58 @@ void testLevel5EffectStep() {
     std::printf("  level 5: %d turns with a visible effect, %d without\n", applied, direct);
 }
 
+// Compact screens: the dice wait at grid spots, rolls spin them in place
+// back onto those spots, and they still show the rolled values.
+void testCompactFlow() {
+    for (int level : {1, 5}) {
+        GameSettings s;
+        s.targetScore = 1e9;
+        s.level = level;
+        s.dice = {standardDie(ShapeId::D20, "A", {}), standardDie(ShapeId::D4, "B", {}), standardDie(ShapeId::D10, "C", {}),
+                  standardDie(ShapeId::D6, "D", {})};
+        s.seed = 40;
+        GameFlow f;
+        f.setCompact(true);
+        f.newMatch(s);
+        const std::vector<ShapeId> shapes{ShapeId::D20, ShapeId::D4, ShapeId::D10, ShapeId::D6};
+        const std::vector<sim::Pose> grid = sim::gridLayout(f.rollConfig(), shapes);
+        auto onGrid = [&] {
+            bool ok = true;
+            const auto poses = f.dicePoses();
+            for (std::size_t d = 0; d < 4; ++d)
+                ok = ok && std::fabs(poses[d].position.x - grid[d].position.x) < 1e-4f &&
+                     std::fabs(poses[d].position.z - grid[d].position.z) < 1e-4f;
+            return ok;
+        };
+        CHECK(onGrid());
+        bool shown = true, grounded = true;
+        for (int turn = 0; turn < 12; ++turn) {
+            for (int pick = 0; pick < 2 && runUntilInput(f) && f.canPick(); ++pick) f.pick(f.match().freeDice().front());
+            runUntilInput(f);
+            if (!f.canRoll()) break;
+            f.roll();
+            runUntilInput(f);
+            grounded = grounded && onGrid();
+            for (std::size_t d = 0; d < 4; ++d)
+                shown = shown && shownText(f, d, f.dicePoses()[d]) == f.match().currentRoll().valueOfDie[d]->displayScore().text;
+            if (f.canNextTurn()) f.nextTurn();
+        }
+        CHECK(shown);
+        CHECK(grounded);
+    }
+    // Switching modes moves dice at rest onto the grid.
+    GameFlow g;
+    GameSettings s;
+    s.seed = 3;
+    g.newMatch(s);
+    const auto row = g.dicePoses();
+    g.setCompact(true);
+    const auto spots = sim::gridLayout(g.rollConfig(), {ShapeId::D6, ShapeId::D6});
+    CHECK(std::fabs(g.dicePoses()[0].position.x - spots[0].position.x) < 1e-4f &&
+          std::fabs(g.dicePoses()[0].position.z - spots[0].position.z) < 1e-4f);
+    CHECK(std::fabs(row[0].position.z - spots[0].position.z) > 1.0f);
+}
+
 // Every shape at once, and the dice wait at their own resting heights.
 void testSixShapesMatch() {
     GameSettings s;
@@ -522,6 +574,7 @@ int main() {
         {"levels through the flow", testLevelsThroughFlow},
         {"faces switch mid-roll", testFacesSwitchMidRoll},
         {"level 5 effect step", testLevel5EffectStep},
+        {"compact flow", testCompactFlow},
         {"bot thinking and guards", testBotThinkingAndGuards},
         {"roll pacing and scores", testRollPacingAndScores},
         {"deterministic", testDeterministic},

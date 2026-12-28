@@ -28,6 +28,10 @@ struct DieDrawable {
 struct SceneOptions {
     bool shadows = true;        // shadow map from the key light
     bool contactShadows = true; // ambient darkening under dice and along tray creases
+    // Frame this area (and a little height) instead of the whole tray, seen
+    // more steeply from above: the dice grid on compact screens.
+    bool focusArea = false;
+    TrayBounds focus{};
 };
 
 // Draws the table, the dice tray and the dice. Owns all GL resources; call

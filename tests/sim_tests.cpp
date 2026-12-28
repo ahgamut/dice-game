@@ -221,6 +221,50 @@ void testRollsFromRest() {
     CHECK(threw);
 }
 
+// Compact screens: a grid of fixed spots, and rolls that spin in place.
+void testSpinInPlace() {
+    const RollConfig c;
+    for (std::size_t n = 2; n <= 6; ++n) {
+        std::vector<ShapeId> shapes;
+        for (std::size_t i = 0; i < n; ++i) shapes.push_back(kAllShapes[i % kAllShapes.size()]);
+        Vec3f extent;
+        const std::vector<Pose> grid = gridLayout(c, shapes, &extent);
+        bool spaced = true, inside = true;
+        for (std::size_t i = 0; i < n; ++i) {
+            inside = inside && std::fabs(grid[i].position.x) < extent.x && std::fabs(grid[i].position.z) < extent.z &&
+                     std::fabs(grid[i].position.x) < c.trayHalfWidth - 1 && std::fabs(grid[i].position.z) < c.trayHalfDepth - 1;
+            for (std::size_t j = i + 1; j < n; ++j)
+                spaced = spaced && std::hypot(grid[i].position.x - grid[j].position.x, grid[i].position.z - grid[j].position.z) > 2.0f;
+        }
+        CHECK(spaced);
+        CHECK(inside);
+
+        // From the resting row to the grid, spinning on the way.
+        const std::vector<Pose> start = restingLayout(c, shapes);
+        for (uint64_t seed = 0; seed < 20; ++seed) {
+            const RollResult r = spinInPlace(c, seed, shapes, start, grid);
+            const Trajectory& t = r.trajectory;
+            CHECK(r.settled && r.allFlat && r.top.size() == n && r.hops.empty());
+            CHECK(t.duration() > 0.8f && t.duration() < 1.4f);
+            bool exact = true, landed = true, spun = true;
+            for (std::size_t d = 0; d < n; ++d) {
+                const ShapeGeometry& g = shapeGeometry(shapes[d]);
+                exact = exact && samePose(t.at(0, d), start[d]);
+                const Pose& f = t.final(d);
+                const TopReading top = topReading(g, f.orientation);
+                landed = landed && near(f.position.x, grid[d].position.x, 1e-4f) && near(f.position.z, grid[d].position.z, 1e-4f) &&
+                         near(f.position.y, g.restHeight(), 1e-4f) && top.cosine > 0.9999f && top.reading == r.top[d].reading;
+                spun = spun && relabelTime(t, d) < 0.3f * t.duration(); // tumbling right away (120 degrees early on)
+            }
+            CHECK(exact);
+            CHECK(landed);
+            CHECK(spun);
+        }
+        const RollResult a = spinInPlace(c, 7, shapes, start, grid), b = spinInPlace(c, 7, shapes, start, grid);
+        CHECK(samePose(a.trajectory.final(0), b.trajectory.final(0)) && a.trajectory.frameCount() == b.trajectory.frameCount());
+    }
+}
+
 // Label swaps happen mid-tumble: once a die has turned 120 degrees.
 void testRelabelTime() {
     const RollSimulator sim;
@@ -481,6 +525,7 @@ int main() {
         {"all shapes settle in tray", testManyRollsAllShapes},
         {"rolls from rest", testRollsFromRest},
         {"relabel time", testRelabelTime},
+        {"spin in place", testSpinInPlace},
         {"magic hop", testMagicHop},
         {"playback shows values", testPlaybackShowsValues},
     };

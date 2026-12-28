@@ -73,6 +73,13 @@ public:
 
     // Takes effect from the next roll.
     void setRollConfig(const sim::RollConfig& config);
+
+    // Compact screens (phones): the dice wait at fixed grid spots
+    // (sim::gridLayout) and rolls spin them in place (sim::spinInPlace)
+    // instead of simulating physics. Dice at rest move to their spots at
+    // once; a roll under way finishes as it started.
+    void setCompact(bool compact);
+    bool compact() const { return compact_; }
     const sim::RollConfig& rollConfig() const { return simulator_.config(); }
     float playbackSpeed = 0.65f;
     FlowTiming timing;
@@ -144,6 +151,9 @@ private:
     sim::RollPlayback playback_;
     double simMilliseconds_ = 0;
     std::vector<RestingDie> rest_; // between rolls
+    bool compact_ = false;
+    bool atRest() const;
+    void moveRestToGrid();
     std::vector<std::vector<std::string>> textsBeforeRoll_; // each die's label texts when the roll started
     std::array<double, kNumPlayers> scoreFrom_{};
     float scoreTime_ = 0; // since the last reveal

@@ -91,6 +91,20 @@ void testCameraFitsTray() {
         // The far wall appears above the near wall on screen.
         CHECK(project(c, {0, 0, -5}).y > project(c, {0, 0, 5}).y);
     }
+    // Compact screens: a dice grid (3 x 2) framed steeply, even in a tall
+    // phone's portrait aspect.
+    const TrayBounds grid{3.6f, 2.4f, 0, 1.4f};
+    for (float aspect : {9.0f / 19.5f, 0.6f, 1.0f}) {
+        const Camera c = fitTrayCamera(grid, aspect, 62.0f);
+        float extent = 0;
+        for (float sx : {-1.0f, 1.0f})
+            for (float sz : {-1.0f, 1.0f})
+                for (float y : {0.0f, 1.4f}) {
+                    const glm::vec2 p = project(c, {sx * 3.6f, y, sz * 2.4f});
+                    extent = std::fmax(extent, std::fmax(std::fabs(p.x), std::fabs(p.y)));
+                }
+        CHECK(extent <= 0.94f + 1e-3f && extent >= 0.90f);
+    }
 }
 
 void testAtlasLayout() {

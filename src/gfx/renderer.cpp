@@ -411,7 +411,8 @@ void SceneRenderer::renderShadowPass(const std::vector<glm::mat4>& dieModels, co
 void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>& dice) {
     if (!program_ || width <= 0 || height <= 0) return;
     ensureLabels(dice);
-    camera_ = fitTrayCamera(tray_, static_cast<float>(width) / static_cast<float>(height));
+    const float aspect = static_cast<float>(width) / static_cast<float>(height);
+    camera_ = options.focusArea ? fitTrayCamera(options.focus, aspect, 62.0f) : fitTrayCamera(tray_, aspect);
 
     std::vector<glm::mat4> dieModels;
     for (const DieDrawable& die : dice) {

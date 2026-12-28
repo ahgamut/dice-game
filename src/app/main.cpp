@@ -97,6 +97,7 @@ struct AppState {
     Screen screen = Screen::Title;
     bool selectionReady = false; // the selection screen was up last frame (ignores the key that opened it)
     Rng cosmeticRng{1};          // for the loading slider's random position (seeded at launch)
+    bool compact = false; // phone-sized or portrait screen: dice on fixed spots, reshaped boxes
     bool showSettings = false;
     bool showTrajectories = false;
     bool gameOverShown = false; // the popup opened once for this match
@@ -713,8 +714,22 @@ void showSettings(AppState& s) {
     ImGui::End();
 }
 
+// Compact layout for phones (and narrow or portrait windows).
+bool isCompact(const ImVec2& display) { return display.x < 720 || display.y > display.x; }
+
 void drawBackground(AppState& s) {
     const ImGuiIO& io = ImGui::GetIO();
+    // Compact screens: the dice on fixed grid spots, the camera on them.
+    s.compact = isCompact(io.DisplaySize);
+    s.flow.setCompact(s.compact);
+    s.scene.options.focusArea = s.compact;
+    if (s.compact) {
+        std::vector<ShapeId> shapes;
+        for (const DieSpec& d : s.flow.hasMatch() ? s.flow.settings().dice : s.pending.dice) shapes.push_back(d.shape);
+        sim::Vec3f extent;
+        sim::gridLayout(s.flow.rollConfig(), shapes, &extent);
+        s.scene.options.focus = {extent.x, extent.z, 0.0f, 1.4f};
+    }
     // Clamp so a long stall (e.g. a background browser tab) doesn't skip ahead.
     const float dt = std::min(io.DeltaTime, 0.1f);
     s.flow.update(dt);
