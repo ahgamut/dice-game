@@ -18,23 +18,29 @@ public:
 
     virtual std::string name() const = 0;
 
-    // Called in Phase::AwaitingPick when `self` is the first picker.
+    // Called in Phase::AwaitingPick when `self` is the current picker (first
+    // or second). Must return one of match.freeDice().
     virtual DieIndex choose(const Match& match, PlayerIndex self, Rng& rng) = 0;
 };
 
-// Picks the die with the higher expected value; ties broken at random.
+// Picks the free die with the highest expected value; ties broken at random.
 class GreedyMeanBot final : public Bot {
 public:
     std::string name() const override { return "greedy"; }
     DieIndex choose(const Match& match, PlayerIndex self, Rng& rng) override;
 };
 
-// Picks uniformly at random.
+// Picks a free die uniformly at random.
 class RandomBot final : public Bot {
 public:
     std::string name() const override { return "random"; }
     DieIndex choose(const Match& match, PlayerIndex self, Rng& rng) override;
 };
+
+// Uniformly random element of a non-empty `options`. Two options are decided
+// by rng.coin(), as the two-dice game always did, so its seeds still replay
+// the same way.
+DieIndex chooseUniformly(const std::vector<DieIndex>& options, Rng& rng);
 
 using BotFactory = std::function<std::unique_ptr<Bot>()>;
 

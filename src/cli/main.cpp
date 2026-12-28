@@ -1,11 +1,13 @@
 // dice_cli: headless driver for the dice game rules.
 //
-//   dice_cli play  [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--interactive]
-//   dice_cli stats [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--games N]
+//   dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]
+//   dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]
 //   dice_cli sim   [--seed S] [--rolls N] [--verbose]      (when built with dice_sim)
 //
-// NAME is "human" or a registered bot name. Output for a given seed is meant to
-// be byte-identical across platforms (native vs emscripten/node).
+// NAME is "human" or a registered bot name. LIST is the dice on the table,
+// e.g. "d6,d20,d4" (2..6 dice; default: a red and a blue d6). Output for a
+// given seed is meant to be byte-identical across platforms (native vs
+// emscripten/node).
 
 #include <array>
 #include <chrono>
@@ -46,19 +48,39 @@ struct Options {
     long games = 10000;
     long rolls = 200;
     bool verbose = false;
+    std::vector<ShapeId> dice; // empty: the classic red and blue d6
 };
 
 [[noreturn]] void usage(const std::string& error = {}) {
     if (!error.empty()) std::fprintf(stderr, "error: %s\n\n", error.c_str());
     std::fprintf(stderr,
                  "usage:\n"
-                 "  dice_cli play  [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--interactive]\n"
-                 "  dice_cli stats [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--games N]\n"
+                 "  dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]\n"
+                 "  dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]\n"
                  "  dice_cli sim   [--seed S] [--rolls N] [--verbose]\n"
-                 "NAME is 'human' or one of:");
+                 "LIST is %d..%d comma-separated shapes (d4 d6 d8 d10 d12 d20), default d6,d6.\n"
+                 "NAME is 'human' or one of:",
+                 kMinDice, kMaxDice);
     for (const auto& n : botNames()) std::fprintf(stderr, " %s", n.c_str());
     std::fprintf(stderr, "\n");
     std::exit(error.empty() ? 0 : 2);
+}
+
+std::vector<ShapeId> parseDiceList(const std::string& list) {
+    std::vector<ShapeId> out;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t comma = list.find(',', start);
+        const std::string item = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        const auto shape = parseShape(item);
+        if (!shape) usage("unknown die '" + item + "' in --dice");
+        out.push_back(*shape);
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    if (out.size() < static_cast<std::size_t>(kMinDice) || out.size() > static_cast<std::size_t>(kMaxDice))
+        usage("--dice needs " + std::to_string(kMinDice) + " to " + std::to_string(kMaxDice) + " dice");
+    return out;
 }
 
 Options parseArgs(int argc, char** argv) {
@@ -82,6 +104,7 @@ Options parseArgs(int argc, char** argv) {
             else if (arg == "--games") o.games = std::stol(value());
             else if (arg == "--rolls") o.rolls = std::stol(value());
             else if (arg == "--verbose") o.verbose = true;
+            else if (arg == "--dice") o.dice = parseDiceList(value());
             else if (arg == "--interactive") o.p0 = "human";
             else if (arg == "-h" || arg == "--help") usage();
             else usage("unknown option '" + arg + "'");
@@ -114,22 +137,37 @@ std::array<Seat, kNumPlayers> makeSeats(const Options& o, uint64_t seed) {
     return seats;
 }
 
-MatchConfig makeConfig(uint64_t seed, double target) {
+// Dice are named by shape; repeated shapes are numbered (d6#1, d6#2).
+MatchConfig makeConfig(uint64_t seed, double target, const std::vector<ShapeId>& shapes) {
     MatchConfig c;
     c.seed = seed;
     c.targetScore = target;
-    c.dice = {standardD6("red", {0.80f, 0.10f, 0.10f}), standardD6("blue", {0.10f, 0.25f, 0.85f})};
+    if (shapes.empty()) {
+        c.dice = {standardD6("red", {0.80f, 0.10f, 0.10f}), standardD6("blue", {0.10f, 0.25f, 0.85f})};
+        return c;
+    }
+    std::map<ShapeId, int> total, seen;
+    for (ShapeId s : shapes) ++total[s];
+    for (ShapeId s : shapes) {
+        std::string name = shapeName(s);
+        if (total[s] > 1) name += "#" + std::to_string(++seen[s]);
+        c.dice.push_back(standardDie(s, name, {1, 1, 1}));
+    }
     return c;
 }
 
 DieIndex askHuman(const Match& m) {
+    const std::vector<DieIndex> free = m.freeDice();
     for (;;) {
-        std::printf("  your pick [0=%s, 1=%s]: ", m.die(0).name.c_str(), m.die(1).name.c_str());
+        std::printf("  your pick [");
+        for (std::size_t i = 0; i < free.size(); ++i)
+            std::printf("%s%d=%s", i ? ", " : "", free[i], m.die(free[i]).name.c_str());
+        std::printf("]: ");
         std::fflush(stdout);
         std::string line;
         if (!std::getline(std::cin, line)) throw std::runtime_error("stdin closed");
-        if (line == "0" || line == m.die(0).name) return 0;
-        if (line == "1" || line == m.die(1).name) return 1;
+        for (DieIndex d : free)
+            if (line == std::to_string(d) || line == m.die(d).name) return d;
     }
 }
 
@@ -142,8 +180,10 @@ template <typename OnTurn>
 void runMatch(Match& m, std::array<Seat, kNumPlayers>& seats, OnTurn&& onTurn) {
     for (;;) {
         m.startTurn();
-        const PlayerIndex first = m.firstPicker();
-        m.pick(first, choose(seats[first], m, first));
+        while (m.phase() == Phase::AwaitingPick) {
+            const PlayerIndex p = m.currentPicker();
+            m.pick(p, choose(seats[p], m, p));
+        }
         m.roll();
         m.reveal();
         onTurn(m);
@@ -159,23 +199,28 @@ std::string fmt(double v) {
 }
 
 int cmdPlay(const Options& o) {
-    Match m(makeConfig(o.seed, o.target));
+    Match m(makeConfig(o.seed, o.target, o.dice));
     auto seats = makeSeats(o, o.seed);
 
     std::printf("match seed=%" PRIu64 " target=%s\n", o.seed, fmt(o.target).c_str());
-    for (DieIndex d = 0; d < kNumDice; ++d)
+    for (DieIndex d = 0; d < m.numDice(); ++d)
         std::printf("  die %d: %s %s\n", d, m.die(d).name.c_str(), m.die(d).distribution->describe().c_str());
     for (PlayerIndex p = 0; p < kNumPlayers; ++p) std::printf("  P%d: %s\n", p, seats[p].name.c_str());
 
     runMatch(m, seats, [](const Match& mm) {
         const TurnRecord& r = mm.history().back();
         const PlayerIndex f = r.firstPicker;
-        std::printf("turn %3d: P%d picks %-4s | P0 %-4s %3s  P1 %-4s %3s | score %s-%s | throw=%016" PRIx64 "\n",
+        auto value = [&](DieIndex d) { return r.valueOfDie[static_cast<std::size_t>(d)]->displayScore().text; };
+        std::printf("turn %3d: P%d picks %-4s | P0 %-4s %3s  P1 %-4s %3s | score %s-%s | throw=%016" PRIx64,
                     r.turn, f, mm.die(r.dieOfPlayer[f]).name.c_str(), mm.die(r.dieOfPlayer[0]).name.c_str(),
-                    r.valueOfDie[r.dieOfPlayer[0]]->displayScore().text.c_str(),
-                    mm.die(r.dieOfPlayer[1]).name.c_str(),
-                    r.valueOfDie[r.dieOfPlayer[1]]->displayScore().text.c_str(), fmt(r.scoresAfter[0]).c_str(),
-                    fmt(r.scoresAfter[1]).c_str(), r.throwSeed);
+                    value(r.dieOfPlayer[0]).c_str(), mm.die(r.dieOfPlayer[1]).name.c_str(),
+                    value(r.dieOfPlayer[1]).c_str(), fmt(r.scoresAfter[0]).c_str(), fmt(r.scoresAfter[1]).c_str(),
+                    r.throwSeed);
+        // Dice nobody took (rolled, not scored).
+        for (DieIndex d = 0; d < mm.numDice(); ++d)
+            if (d != r.dieOfPlayer[0] && d != r.dieOfPlayer[1])
+                std::printf(" | %s %s", mm.die(d).name.c_str(), value(d).c_str());
+        std::printf("\n");
     });
 
     const PlayerIndex w = *m.winner();
@@ -194,10 +239,12 @@ struct Histogram {
 };
 
 // Prints the histogram against the distribution's finite support (if any) with
-// a chi-square goodness-of-fit p-value.
-void reportHistogram(const char* label, const Histogram& h, const Distribution& dist) {
-    std::printf("%s (n=%" PRIu64 ", %s)\n", label, h.total, dist.describe().c_str());
-    const auto support = dist.finiteSupport();
+// a chi-square goodness-of-fit p-value. Without a distribution (values from
+// mixed dice), just the counts.
+void reportHistogram(const char* label, const Histogram& h, const Distribution* dist) {
+    if (dist) std::printf("%s (n=%" PRIu64 ", %s)\n", label, h.total, dist->describe().c_str());
+    else std::printf("%s (n=%" PRIu64 ", mixed dice)\n", label, h.total);
+    const auto support = dist ? dist->finiteSupport() : std::vector<WeightedValue>{};
     if (support.empty()) {
         for (const auto& [v, c] : h.counts) std::printf("  %8s: %" PRIu64 "\n", fmt(v).c_str(), c);
         return;
@@ -222,21 +269,22 @@ void reportHistogram(const char* label, const Histogram& h, const Distribution& 
 int cmdStats(const Options& o) {
     if (o.p0 == "human" || o.p1 == "human") usage("stats needs two bots");
 
-    std::array<Histogram, kNumDice> byDie;
+    const auto dice = makeConfig(0, o.target, o.dice).dice;
+    std::vector<Histogram> byDie(dice.size());
     std::array<Histogram, kNumPlayers> byPlayer;
     std::array<uint64_t, kNumPlayers> wins{}, firstPicks{}, winsWhenFirstAtTurn1{}, firstAtTurn1{};
     uint64_t turns = 0, maxTurns = 0, bothCrossedDecided = 0, bothCrossedTied = 0;
 
     for (long g = 0; g < o.games; ++g) {
         const uint64_t seed = deriveSeed(o.seed, kMatchStream, static_cast<uint64_t>(g));
-        Match m(makeConfig(seed, o.target));
+        Match m(makeConfig(seed, o.target, o.dice));
         auto seats = makeSeats(o, seed);
         runMatch(m, seats, [&](const Match& mm) {
             const TurnRecord& r = mm.history().back();
             ++firstPicks[r.firstPicker];
-            for (DieIndex d = 0; d < kNumDice; ++d) byDie[d].add(r.valueOfDie[d]->numberize());
+            for (std::size_t d = 0; d < byDie.size(); ++d) byDie[d].add(r.valueOfDie[d]->numberize());
             for (PlayerIndex p = 0; p < kNumPlayers; ++p)
-                byPlayer[p].add(r.valueOfDie[r.dieOfPlayer[p]]->numberize());
+                byPlayer[p].add(r.valueOfDie[static_cast<std::size_t>(r.dieOfPlayer[p])]->numberize());
             const bool both = r.scoresAfter[0] >= o.target && r.scoresAfter[1] >= o.target;
             if (both && r.scoresAfter[0] == r.scoresAfter[1]) ++bothCrossedTied;
             else if (both && mm.phase() == Phase::GameOver) ++bothCrossedDecided;
@@ -250,18 +298,20 @@ int cmdStats(const Options& o) {
         if (static_cast<uint64_t>(m.turn()) > maxTurns) maxTurns = static_cast<uint64_t>(m.turn());
     }
 
-    const auto dice = makeConfig(0, o.target).dice;
     const double n = static_cast<double>(o.games);
     std::printf("stats seed=%" PRIu64 " games=%ld target=%s P0=%s P1=%s\n\n", o.seed, o.games,
                 fmt(o.target).c_str(), o.p0.c_str(), o.p1.c_str());
 
-    for (DieIndex d = 0; d < kNumDice; ++d) {
+    for (std::size_t d = 0; d < dice.size(); ++d) {
         const std::string label = "die " + std::to_string(d) + " (" + dice[d].name + ")";
-        reportHistogram(label.c_str(), byDie[d], *dice[d].distribution);
+        reportHistogram(label.c_str(), byDie[d], dice[d].distribution.get());
     }
+    // What a player receives follows one distribution only if all dice share it.
+    bool sameDice = true;
+    for (const DieSpec& d : dice) sameDice = sameDice && d.distribution->describe() == dice[0].distribution->describe();
     for (PlayerIndex p = 0; p < kNumPlayers; ++p) {
         const std::string label = "value received by P" + std::to_string(p);
-        reportHistogram(label.c_str(), byPlayer[p], *dice[0].distribution);
+        reportHistogram(label.c_str(), byPlayer[p], sameDice ? dice[0].distribution.get() : nullptr);
     }
 
     const double totalTurns = static_cast<double>(turns);

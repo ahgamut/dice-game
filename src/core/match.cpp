@@ -24,6 +24,9 @@ PlayerIndex CoinFlipTurnStart::chooseFirstPicker(const Match&, Rng& rng) {
 
 Match::Match(MatchConfig config, std::unique_ptr<TurnStartPolicy> turnStart)
     : config_(std::move(config)), turnStart_(std::move(turnStart)) {
+    if (numDice() < kMinDice || numDice() > kMaxDice)
+        throw std::invalid_argument("Match: needs " + std::to_string(kMinDice) + ".." + std::to_string(kMaxDice) +
+                                    " dice, got " + std::to_string(numDice()));
     for (const auto& d : config_.dice) {
         if (!d.distribution) throw std::invalid_argument("Match: die without a distribution");
     }
@@ -43,15 +46,36 @@ void Match::startTurn() {
     const PlayerIndex first = turnStart_->chooseFirstPicker(*this, rng);
     if (first < 0 || first >= kNumPlayers) throw std::logic_error("TurnStartPolicy returned invalid player");
     firstPicker_ = first;
+    picksMade_ = 0;
     phase_ = Phase::AwaitingPick;
+}
+
+bool Match::isFree(DieIndex d) const {
+    if (d < 0 || d >= numDice()) return false;
+    return phase_ != Phase::AwaitingPick || picksMade_ == 0 || dieOfPlayer_[firstPicker_] != d;
+}
+
+std::vector<DieIndex> Match::freeDice() const {
+    std::vector<DieIndex> out;
+    for (DieIndex d = 0; d < numDice(); ++d)
+        if (isFree(d)) out.push_back(d);
+    return out;
 }
 
 void Match::pick(PlayerIndex player, DieIndex die) {
     require(Phase::AwaitingPick, "pick");
-    if (player != firstPicker_) throw std::logic_error("Match::pick: not this player's pick");
-    if (die < 0 || die >= kNumDice) throw std::logic_error("Match::pick: invalid die");
+    if (player != currentPicker()) throw std::logic_error("Match::pick: not this player's pick");
+    if (die < 0 || die >= numDice()) throw std::logic_error("Match::pick: invalid die");
+    if (!isFree(die)) throw std::logic_error("Match::pick: die already taken");
     dieOfPlayer_[player] = die;
-    dieOfPlayer_[otherPlayer(player)] = otherDie(die);
+    ++picksMade_;
+    if (picksMade_ == 1) {
+        // The second player chooses from what's left, unless there's no choice.
+        const std::vector<DieIndex> rest = freeDice();
+        if (rest.size() > 1) return;
+        dieOfPlayer_[otherPlayer(player)] = rest.front();
+        ++picksMade_;
+    }
     phase_ = Phase::ReadyToRoll;
 }
 
@@ -61,7 +85,10 @@ const RollRequest& Match::roll() {
     Rng valueRng(deriveSeed(config_.seed, stream::kValues, t));
     roll_.turn = turn_;
     roll_.throwSeed = deriveSeed(config_.seed, stream::kThrow, t);
-    for (DieIndex d = 0; d < kNumDice; ++d) roll_.valueOfDie[d] = config_.dice[d].distribution->sample(valueRng);
+    // In die order from one stream: die d's value doesn't depend on how many
+    // dice come after it.
+    roll_.valueOfDie.clear();
+    for (const DieSpec& d : config_.dice) roll_.valueOfDie.push_back(d.distribution->sample(valueRng));
     roll_.dieOfPlayer = dieOfPlayer_;
     phase_ = Phase::Rolling;
     return roll_;
@@ -69,7 +96,8 @@ const RollRequest& Match::roll() {
 
 void Match::reveal() {
     require(Phase::Rolling, "reveal");
-    for (PlayerIndex p = 0; p < kNumPlayers; ++p) scores_[p] += roll_.valueOfDie[dieOfPlayer_[p]]->numberize();
+    for (PlayerIndex p = 0; p < kNumPlayers; ++p)
+        scores_[p] += roll_.valueOfDie[static_cast<std::size_t>(dieOfPlayer_[p])]->numberize();
 
     history_.push_back(TurnRecord{turn_, firstPicker_, dieOfPlayer_, roll_.throwSeed, roll_.valueOfDie, scores_});
 

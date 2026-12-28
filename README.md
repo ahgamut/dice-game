@@ -6,11 +6,13 @@ A two-player dice game in C++17: you against a bot, with dice that tumble in
 
 ## Rules
 
-Each turn there are two dice, red and blue. A coin flip decides who picks
-first: that player takes one die, and the other player gets the remaining
-one. Both dice are rolled, and each player adds their die's value to their
-score. The first player to reach the target score wins. If both reach it on
-the same turn, the higher total wins; equal totals mean play continues.
+There are 2 to 6 dice on the table (d4, d6, d8, d10, d12, d20; the d10 shows
+0 to 9). Each turn a coin flip decides who picks first: that player takes one
+die, then the other player takes one of the rest (with two dice, the one
+left). All dice are rolled, and each player adds their own die's value to
+their score; the other dice score for nobody. The first player to reach the
+target score wins. If both reach it on the same turn, the higher total wins;
+equal totals mean play continues.
 
 ## Controls
 
@@ -120,13 +122,14 @@ The canvas fills the window and renders at the display's pixel density.
 ## Command line
 
 ```
-dice_cli play  [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--interactive]
-dice_cli stats [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--games N]
+dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]
+dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]
 dice_cli sim   [--seed S] [--rolls N] [--verbose]      (in every build with Jolt: not cli/web-cli)
 ```
 
 `NAME` is `human` or a registered bot (`greedy`, `random`), and
-`--interactive` makes player 0 human. `play` prints one line per turn,
+`--interactive` makes player 0 human. `LIST` is the dice on the table, such as
+`d6,d20,d4` (2 to 6 dice; the default is a red and a blue d6). `play` prints one line per turn,
 `stats` checks the value distributions and win rates over many games, and
 `sim` runs physics rolls and prints a combined trajectory hash. Under
 Emscripten, run them as `node build/web-cli/dice_cli.js ...`.

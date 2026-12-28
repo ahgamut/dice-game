@@ -16,15 +16,16 @@ using PlayerIndex = int;
 using DieIndex = int;
 
 constexpr int kNumPlayers = 2;
-constexpr int kNumDice = 2;
+// Dice on the table. Each player takes one per turn; all of them are rolled.
+constexpr int kMinDice = 2;
+constexpr int kMaxDice = 6;
 
 inline PlayerIndex otherPlayer(PlayerIndex p) { return 1 - p; }
-inline DieIndex otherDie(DieIndex d) { return 1 - d; }
 
 enum class Phase {
     TurnStart,    // waiting for startTurn() to choose the first picker
-    AwaitingPick, // first picker must pick(); the other player gets the other die
-    ReadyToRoll,  // both dice assigned
+    AwaitingPick, // currentPicker() must pick() a die that is still free
+    ReadyToRoll,  // both players have their die
     Rolling,      // values sampled, front end is animating
     Revealed,     // scores applied, no winner yet
     GameOver,
@@ -35,14 +36,15 @@ const char* phaseName(Phase p);
 struct MatchConfig {
     uint64_t seed = 0;
     double targetScore = 30.0;
-    std::array<DieSpec, kNumDice> dice;
+    std::vector<DieSpec> dice; // kMinDice..kMaxDice
 };
 
-// Everything needed to animate and later reveal one roll.
+// Everything needed to animate and later reveal one roll. Every die gets a
+// value (all of them are rolled); only the players' dice score.
 struct RollRequest {
     int turn = 0;
     uint64_t throwSeed = 0;
-    std::array<ValuePtr, kNumDice> valueOfDie;
+    std::vector<ValuePtr> valueOfDie;
     std::array<DieIndex, kNumPlayers> dieOfPlayer{};
 };
 
@@ -51,7 +53,7 @@ struct TurnRecord {
     PlayerIndex firstPicker = 0;
     std::array<DieIndex, kNumPlayers> dieOfPlayer{};
     uint64_t throwSeed = 0;
-    std::array<ValuePtr, kNumDice> valueOfDie;
+    std::vector<ValuePtr> valueOfDie;
     std::array<double, kNumPlayers> scoresAfter{};
 };
 
@@ -70,9 +72,12 @@ public:
 };
 
 // Rules state machine for one match. Knows nothing about animation or input:
-//   TurnStart --startTurn()--> AwaitingPick --pick()--> ReadyToRoll
+//   TurnStart --startTurn()--> AwaitingPick --pick()...--> ReadyToRoll
 //   --roll()--> Rolling --reveal()--> Revealed | GameOver
 //   Revealed --nextTurn()--> TurnStart
+// Each turn the first picker takes a die, then the other player takes one of
+// the rest (automatically when only one is left). All dice are rolled; the
+// others score for nobody.
 // Invalid transitions throw std::logic_error.
 //
 // All randomness is derived from config.seed per (stream, turn), so a match is
@@ -90,7 +95,8 @@ public:
 
     Phase phase() const { return phase_; }
     const MatchConfig& config() const { return config_; }
-    const DieSpec& die(DieIndex d) const { return config_.dice[d]; }
+    int numDice() const { return static_cast<int>(config_.dice.size()); }
+    const DieSpec& die(DieIndex d) const { return config_.dice[static_cast<std::size_t>(d)]; }
 
     // 1-based; counts the turn in progress.
     int turn() const { return turn_; }
@@ -99,7 +105,13 @@ public:
     // Valid from AwaitingPick onwards within a turn.
     PlayerIndex firstPicker() const { return firstPicker_; }
 
-    // Valid from ReadyToRoll onwards within a turn.
+    // In AwaitingPick: who picks now, and whether a die can still be taken.
+    PlayerIndex currentPicker() const { return picksMade_ == 0 ? firstPicker_ : otherPlayer(firstPicker_); }
+    bool isFree(DieIndex d) const;
+    std::vector<DieIndex> freeDice() const;
+
+    // Valid from ReadyToRoll onwards within a turn (the first picker's die
+    // as soon as they have picked).
     DieIndex dieOf(PlayerIndex p) const { return dieOfPlayer_[p]; }
 
     // Valid in Rolling, Revealed and GameOver.
@@ -118,6 +130,7 @@ private:
     int turn_ = 1;
     std::array<double, kNumPlayers> scores_{};
     PlayerIndex firstPicker_ = 0;
+    int picksMade_ = 0;
     std::array<DieIndex, kNumPlayers> dieOfPlayer_{};
     RollRequest roll_;
     std::optional<PlayerIndex> winner_;

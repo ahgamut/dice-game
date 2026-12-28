@@ -1,17 +1,33 @@
 #include "dice/core/bot.h"
 
 #include <map>
+#include <stdexcept>
 
 namespace dice {
 
-DieIndex GreedyMeanBot::choose(const Match& match, PlayerIndex, Rng& rng) {
-    const double m0 = match.die(0).distribution->mean();
-    const double m1 = match.die(1).distribution->mean();
-    if (m0 == m1) return rng.coin() ? 1 : 0;
-    return m0 > m1 ? 0 : 1;
+DieIndex chooseUniformly(const std::vector<DieIndex>& options, Rng& rng) {
+    if (options.empty()) throw std::invalid_argument("chooseUniformly: no options");
+    if (options.size() == 1) return options.front();
+    if (options.size() == 2) return options[rng.coin() ? 1 : 0];
+    return options[static_cast<std::size_t>(rng.below(options.size()))];
 }
 
-DieIndex RandomBot::choose(const Match&, PlayerIndex, Rng& rng) { return rng.coin() ? 1 : 0; }
+DieIndex GreedyMeanBot::choose(const Match& match, PlayerIndex, Rng& rng) {
+    std::vector<DieIndex> best;
+    double bestMean = 0;
+    for (DieIndex d : match.freeDice()) {
+        const double mean = match.die(d).distribution->mean();
+        if (best.empty() || mean > bestMean) {
+            best = {d};
+            bestMean = mean;
+        } else if (mean == bestMean) {
+            best.push_back(d);
+        }
+    }
+    return chooseUniformly(best, rng);
+}
+
+DieIndex RandomBot::choose(const Match& match, PlayerIndex, Rng& rng) { return chooseUniformly(match.freeDice(), rng); }
 
 namespace {
 

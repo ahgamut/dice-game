@@ -342,6 +342,158 @@ void testBotRegistry() {
     CHECK(names.size() == 3);
 }
 
+// --- more than two dice ------------------------------------------------------
+
+MatchConfig scriptedDice(const std::vector<std::vector<int64_t>>& values, double target) {
+    MatchConfig c;
+    c.seed = 7;
+    c.targetScore = target;
+    for (std::size_t i = 0; i < values.size(); ++i)
+        c.dice.push_back(DieSpec{"die" + std::to_string(i), ShapeId::D6,
+                                 std::make_shared<ScriptedDistribution>(values[i]), {}});
+    return c;
+}
+
+void testThreeDicePicks() {
+    Match m(scriptedDice({{1}, {2}, {6}}, 100), std::make_unique<FixedFirstPicker>(1));
+    m.startTurn();
+    CHECK(m.currentPicker() == 1);
+    CHECK(m.freeDice() == std::vector<DieIndex>({0, 1, 2}));
+    CHECK_THROWS(m.pick(0, 2)); // P1 picks first
+    m.pick(1, 2);
+    // P0 now chooses between the two dice left.
+    CHECK(m.phase() == Phase::AwaitingPick);
+    CHECK(m.currentPicker() == 0);
+    CHECK(m.dieOf(1) == 2);
+    CHECK(m.freeDice() == std::vector<DieIndex>({0, 1}));
+    CHECK(!m.isFree(2));
+    CHECK_THROWS(m.pick(1, 0)); // P1 already has a die
+    CHECK_THROWS(m.pick(0, 2)); // taken
+    CHECK_THROWS(m.pick(0, 3)); // no such die
+    m.pick(0, 1);
+    CHECK(m.phase() == Phase::ReadyToRoll);
+    CHECK(m.dieOf(0) == 1 && m.dieOf(1) == 2);
+
+    // All three dice are rolled; only the players' dice score.
+    const RollRequest& r = m.roll();
+    CHECK(r.valueOfDie.size() == 3);
+    CHECK(r.valueOfDie[0]->numberize() == 1 && r.valueOfDie[1]->numberize() == 2 && r.valueOfDie[2]->numberize() == 6);
+    m.reveal();
+    CHECK(m.score(0) == 2 && m.score(1) == 6);
+    CHECK(m.history().back().valueOfDie.size() == 3);
+
+    // Next turn everything is free again.
+    m.nextTurn();
+    m.startTurn();
+    CHECK(m.freeDice().size() == 3);
+}
+
+void testTwoDiceSecondPickIsAutomatic() {
+    Match m(scriptedConfig({3}, {4}, 100), std::make_unique<FixedFirstPicker>(0));
+    m.startTurn();
+    m.pick(0, 1);
+    CHECK(m.phase() == Phase::ReadyToRoll);
+    CHECK(m.dieOf(1) == 0);
+}
+
+void testDiceCount() {
+    bool tooFew = false, tooMany = false;
+    try {
+        Match m(scriptedDice({{1}}, 10));
+    } catch (const std::invalid_argument&) {
+        tooFew = true;
+    }
+    try {
+        Match m(scriptedDice({{1}, {1}, {1}, {1}, {1}, {1}, {1}}, 10));
+    } catch (const std::invalid_argument&) {
+        tooMany = true;
+    }
+    CHECK(tooFew);
+    CHECK(tooMany);
+    Match six(scriptedDice({{1}, {2}, {3}, {4}, {5}, {6}}, 10));
+    CHECK(six.numDice() == 6);
+}
+
+// A die's value depends only on the seed, the turn and its position, not on
+// the dice after it.
+void testValuesIndependentOfLaterDice() {
+    MatchConfig two, three;
+    two.seed = three.seed = 1234;
+    two.dice = {standardD6("a", {}), standardD6("b", {})};
+    three.dice = {standardD6("a", {}), standardD6("b", {}), standardDie(ShapeId::D20, "c", {})};
+    Match a(two, std::make_unique<FixedFirstPicker>(0)), b(three, std::make_unique<FixedFirstPicker>(0));
+    bool same = true;
+    for (int turn = 0; turn < 50; ++turn) {
+        a.startTurn();
+        b.startTurn();
+        a.pick(0, 0);
+        b.pick(0, 0);
+        b.pick(1, 1);
+        const RollRequest& ra = a.roll();
+        const RollRequest& rb = b.roll();
+        same = same && ra.throwSeed == rb.throwSeed && ra.valueOfDie[0]->numberize() == rb.valueOfDie[0]->numberize() &&
+               ra.valueOfDie[1]->numberize() == rb.valueOfDie[1]->numberize();
+        a.reveal();
+        b.reveal();
+        if (a.phase() != Phase::Revealed || b.phase() != Phase::Revealed) break;
+        a.nextTurn();
+        b.nextTurn();
+    }
+    CHECK(same);
+}
+
+void testStandardDice() {
+    const int faces[] = {4, 6, 8, 10, 12, 20};
+    for (std::size_t i = 0; i < kAllShapes.size(); ++i) {
+        const ShapeId s = kAllShapes[i];
+        CHECK(faceCount(s) == faces[i]);
+        CHECK(parseShape(shapeName(s)) == s);
+        const DieSpec d = standardDie(s, "x", {});
+        CHECK(d.shape == s);
+        const auto support = d.distribution->finiteSupport();
+        CHECK(static_cast<int>(support.size()) == faces[i]);
+        const int lo = s == ShapeId::D10 ? 0 : 1;
+        CHECK(support.front().value->numberize() == lo && support.back().value->numberize() == lo + faces[i] - 1);
+    }
+    CHECK(!parseShape("d7").has_value());
+    CHECK(!parseShape("D6").has_value());
+}
+
+void testBotsChooseFreeDice() {
+    MatchConfig c;
+    c.seed = 5;
+    c.dice = {standardDie(ShapeId::D4, "d4", {}), standardDie(ShapeId::D20, "d20", {}),
+              standardDie(ShapeId::D8, "d8", {}), standardDie(ShapeId::D20, "d20b", {})};
+    Match m(c, std::make_unique<FixedFirstPicker>(0));
+    GreedyMeanBot greedy;
+    Rng rng(3);
+    m.startTurn();
+    const DieIndex first = greedy.choose(m, 0, rng);
+    CHECK(first == 1 || first == 3); // a d20
+    m.pick(0, first);
+    CHECK(greedy.choose(m, 1, rng) == 4 - first); // the other d20
+    m.pick(1, 4 - first);
+
+    // The random bot only ever returns free dice, and all of them.
+    RandomBot random;
+    std::array<int, 4> counts{};
+    for (int i = 0; i < 4000; ++i) {
+        Match r(c, std::make_unique<FixedFirstPicker>(0));
+        r.startTurn();
+        r.pick(0, 2);
+        const DieIndex d = random.choose(r, 1, rng);
+        CHECK(r.isFree(d));
+        ++counts[static_cast<std::size_t>(d)];
+    }
+    CHECK(counts[2] == 0 && counts[0] > 1100 && counts[1] > 1100 && counts[3] > 1100);
+
+    // Two options are decided by a coin flip, as before multiple dice.
+    Rng x(99), y(99);
+    bool sameAsCoin = true;
+    for (int i = 0; i < 200; ++i) sameAsCoin = sameAsCoin && chooseUniformly({4, 7}, x) == (y.coin() ? 7 : 4);
+    CHECK(sameAsCoin);
+}
+
 } // namespace
 
 int main() {
@@ -363,6 +515,12 @@ int main() {
         {"coin flip balance", testCoinFlipBalance},
         {"greedy bot", testGreedyBot},
         {"bot registry", testBotRegistry},
+        {"three dice picks", testThreeDicePicks},
+        {"two dice: second pick automatic", testTwoDiceSecondPickIsAutomatic},
+        {"dice count", testDiceCount},
+        {"values independent of later dice", testValuesIndependentOfLaterDice},
+        {"standard dice", testStandardDice},
+        {"bots choose free dice", testBotsChooseFreeDice},
     };
     for (const auto& [name, fn] : tests) {
         const int before = g_failures;

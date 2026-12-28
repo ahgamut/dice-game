@@ -102,13 +102,13 @@ bool toScreen(const gfx::Camera& camera, const sim::Vec3f& p, ImVec2& out) {
 
 float distance(const ImVec2& a, const ImVec2& b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
-// Die under the mouse (screen-space disc around each die), or -1.
+// Free die under the mouse (screen-space disc around each die), or -1.
 DieIndex dieUnderMouse(const AppState& s) {
     const std::vector<sim::Pose> poses = s.flow.dicePoses();
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const float edge = s.flow.rollConfig().dieEdge;
-    for (DieIndex d = 0; d < kNumDice; ++d) {
-        const sim::Vec3f c = poses[d].position;
+    for (DieIndex d : s.flow.match().freeDice()) {
+        const sim::Vec3f c = poses[static_cast<std::size_t>(d)].position;
         ImVec2 center, side;
         if (!toScreen(s.scene.camera(), c, center) || !toScreen(s.scene.camera(), {c.x + 0.75f * edge, c.y, c.z}, side))
             continue;
@@ -129,7 +129,7 @@ void drawSceneOverlay(AppState& s) {
 
     if (s.showTrajectories && !s.flow.playback().empty()) {
         const sim::Trajectory& t = s.flow.playback().roll().trajectory;
-        for (DieIndex d = 0; d < kNumDice; ++d) {
+        for (std::size_t d = 0; d < t.numDice(); ++d) {
             const ImU32 col = ImGui::GetColorU32(toImColor(s.flow.settings().dice[d].color, 0.8f));
             ImVec2 prev, cur;
             bool hasPrev = false;
@@ -145,8 +145,7 @@ void drawSceneOverlay(AppState& s) {
             if (toScreen(cam, t.at(h.frame, h.die).position, p)) dl->AddCircle(p, 6, IM_COL32(255, 255, 0, 255), 0, 2);
         }
         // Normal of the face pointing up, from each die's center.
-        for (DieIndex d = 0; d < kNumDice; ++d) {
-            const sim::Pose& pose = poses[d];
+        for (const sim::Pose& pose : poses) {
             const sim::Vec3f n = sim::rotate(pose.orientation, sim::d6FaceNormal(sim::d6TopFace(pose.orientation).face));
             ImVec2 a, b;
             const sim::Vec3f tip{pose.position.x + n.x * edge, pose.position.y + n.y * edge, pose.position.z + n.z * edge};
@@ -216,7 +215,7 @@ void historyTable(const AppState& s) {
             const DieIndex d = it->dieOfPlayer[p];
             ImGui::TextColored(toImColor(m.die(d).color), "%s", m.die(d).name.c_str());
             ImGui::SameLine();
-            ImGui::Text("%s", valueText(it->valueOfDie[d]).c_str());
+            ImGui::Text("%s", valueText(it->valueOfDie[static_cast<std::size_t>(d)]).c_str());
         }
         ImGui::TableNextColumn();
         ImGui::Text("%s - %s", formatScore(it->scoresAfter[0], it->scoresAfter[0]).c_str(),
@@ -289,20 +288,36 @@ void showActionPanel(AppState& s) {
 
     switch (s.flow.stage()) {
     case Stage::BotThinking:
-        bigText(("The bot picks first" + thinkingDots(s.flow.stageSeconds())).c_str());
-        ImGui::TextDisabled("It takes a die and you get the other one.");
+        if (m.firstPicker() == kBotPlayer) {
+            bigText(("The bot picks first" + thinkingDots(s.flow.stageSeconds())).c_str());
+            ImGui::TextDisabled(m.numDice() == 2 ? "It takes a die and you get the other one."
+                                                 : "It takes a die, then you take one of the rest.");
+        } else {
+            bigText(("The bot is choosing" + thinkingDots(s.flow.stageSeconds())).c_str());
+            ImGui::TextDisabled("You took %s.", m.die(m.dieOf(kHuman)).name.c_str());
+        }
         break;
     case Stage::HumanPick: {
-        bigText("You pick first: take a die");
+        if (m.firstPicker() == kHuman) {
+            bigText("You pick first: take a die");
+        } else {
+            std::snprintf(buf, sizeof buf, "The bot took %s: take one of the rest", m.die(m.dieOf(kBotPlayer)).name.c_str());
+            bigText(buf);
+        }
         DieIndex chosen = -1;
-        for (DieIndex d = 0; d < kNumDice; ++d) {
-            if (d) ImGui::SameLine();
+        // Three buttons per row; keys 1..6 follow the dice's order on the table.
+        int shown = 0;
+        for (DieIndex d : m.freeDice()) {
+            if (shown++ % 3) ImGui::SameLine();
             std::snprintf(buf, sizeof buf, "Take %s  [%d]", m.die(d).name.c_str(), d + 1);
             if (dieButton(m.die(d), buf)) chosen = d;
+            if (keys && ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + d), false)) chosen = d;
         }
-        ImGui::TextDisabled("Or click a die. The bot gets the other one.");
-        if (keys && ImGui::IsKeyPressed(ImGuiKey_1, false)) chosen = 0;
-        if (keys && ImGui::IsKeyPressed(ImGuiKey_2, false)) chosen = 1;
+        if (m.firstPicker() == kHuman)
+            ImGui::TextDisabled(m.numDice() == 2 ? "Or click a die. The bot gets the other one."
+                                                 : "Or click a die. The bot then takes one of the rest.");
+        else
+            ImGui::TextDisabled("Or click a die.");
         if (!io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             const DieIndex d = dieUnderMouse(s);
             if (d >= 0) chosen = d;
@@ -312,11 +327,14 @@ void showActionPanel(AppState& s) {
     }
     case Stage::ReadyToRoll: {
         const DieIndex mine = m.dieOf(kHuman), theirs = m.dieOf(kBotPlayer);
-        if (m.firstPicker() == kBotPlayer)
+        if (m.numDice() > 2)
+            std::snprintf(buf, sizeof buf, "You have %s, the bot has %s", m.die(mine).name.c_str(), m.die(theirs).name.c_str());
+        else if (m.firstPicker() == kBotPlayer)
             std::snprintf(buf, sizeof buf, "The bot took %s, so you get %s", m.die(theirs).name.c_str(), m.die(mine).name.c_str());
         else
             std::snprintf(buf, sizeof buf, "You took %s; the bot gets %s", m.die(mine).name.c_str(), m.die(theirs).name.c_str());
         bigText(buf);
+        if (m.numDice() > 2) ImGui::TextDisabled("All dice are rolled; the others score for nobody.");
         if (primaryButton("Roll  [Space]") || confirm) s.flow.roll();
         break;
     }
@@ -328,8 +346,9 @@ void showActionPanel(AppState& s) {
         break;
     case Stage::Revealed: {
         const RollRequest& r = m.currentRoll();
-        std::snprintf(buf, sizeof buf, "You +%s, Bot +%s", valueText(r.valueOfDie[m.dieOf(kHuman)]).c_str(),
-                      valueText(r.valueOfDie[m.dieOf(kBotPlayer)]).c_str());
+        std::snprintf(buf, sizeof buf, "You +%s, Bot +%s",
+                      valueText(r.valueOfDie[static_cast<std::size_t>(m.dieOf(kHuman))]).c_str(),
+                      valueText(r.valueOfDie[static_cast<std::size_t>(m.dieOf(kBotPlayer))]).c_str());
         bigText(buf);
         const double target = m.config().targetScore;
         if (m.score(kHuman) >= target && m.score(kBotPlayer) >= target)
@@ -530,7 +549,7 @@ void drawBackground(AppState& s) {
     const int h = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
     std::vector<gfx::DieDrawable> dice;
     const std::vector<sim::Pose> poses = s.flow.dicePoses();
-    for (DieIndex d = 0; d < kNumDice; ++d) dice.push_back({poses[d], toLinear(s.flow.settings().dice[d].color)});
+    for (std::size_t d = 0; d < poses.size(); ++d) dice.push_back({poses[d], toLinear(s.flow.settings().dice[d].color)});
     s.scene.render(w, h, dice);
 }
 

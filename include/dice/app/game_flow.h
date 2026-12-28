@@ -25,8 +25,7 @@ struct GameSettings {
     uint64_t seed = 1;
     double targetScore = 30.0;
     std::string bot = "greedy";
-    std::array<DieSpec, kNumDice> dice{standardD6("Red", {0.80f, 0.12f, 0.10f}),
-                                       standardD6("Blue", {0.15f, 0.30f, 0.85f})};
+    std::vector<DieSpec> dice{standardD6("Red", {0.80f, 0.12f, 0.10f}), standardD6("Blue", {0.15f, 0.30f, 0.85f})};
 };
 
 // Pacing of everything that isn't physics. All in wall-clock seconds.
@@ -47,8 +46,8 @@ struct FlowTiming {
 class GameFlow {
 public:
     enum class Stage {
-        BotThinking, // bot picks first and is "deliberating"
-        HumanPick,   // human picks first
+        BotThinking, // the bot's pick (first or second); it "deliberates"
+        HumanPick,   // the human's pick (first or second)
         ReadyToRoll, // dice assigned, waiting for roll()
         Lifting,     // dice move from where they lie to the throw start
         Rolling,     // pre-simulated roll playing back
@@ -94,12 +93,14 @@ public:
     const sim::RollPlayback& playback() const { return playback_; }
     double lastSimMilliseconds() const { return simMilliseconds_; }
 
-    // Where the dice wait before the first roll, near the player's edge.
-    static std::vector<sim::Pose> waitingPoses(const sim::RollConfig& config);
+    // Where `numDice` dice wait before the first roll, near the player's edge.
+    static std::vector<sim::Pose> waitingPoses(const sim::RollConfig& config, std::size_t numDice);
 
 private:
     void enter(Stage s);
     void startTurn();
+    // After a pick: the next picker's stage, or ReadyToRoll.
+    void enterPickOrRoll();
     // Where the dice come to rest after the current roll (or still rest).
     std::vector<sim::Pose> landedPoses() const;
 

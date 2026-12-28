@@ -71,12 +71,12 @@ const char* stageName(GameFlow::Stage s) {
 }
 
 GameFlow::GameFlow(const sim::RollConfig& rollConfig)
-    : simulator_(rollConfig), restPoses_(waitingPoses(rollConfig)) {}
+    : simulator_(rollConfig), restPoses_(waitingPoses(rollConfig, settings_.dice.size())) {}
 
-std::vector<sim::Pose> GameFlow::waitingPoses(const sim::RollConfig& c) {
-    std::vector<sim::Pose> poses(kNumDice);
+std::vector<sim::Pose> GameFlow::waitingPoses(const sim::RollConfig& c, std::size_t numDice) {
+    std::vector<sim::Pose> poses(numDice);
     for (std::size_t i = 0; i < poses.size(); ++i) {
-        const float slot = static_cast<float>(i) - static_cast<float>(kNumDice - 1) / 2;
+        const float slot = static_cast<float>(i) - static_cast<float>(numDice - 1) / 2;
         poses[i].position = {slot * 2.4f, c.dieEdge / 2, c.trayHalfDepth - 1.5f};
     }
     return poses;
@@ -86,8 +86,9 @@ void GameFlow::newMatch(const GameSettings& settings) {
     std::unique_ptr<Bot> bot = makeBot(settings.bot);
     if (!bot) throw std::invalid_argument("GameFlow: unknown bot '" + settings.bot + "'");
     // The dice stay where the last match left them (where they will land,
-    // if it was abandoned mid-roll).
+    // if it was abandoned mid-roll), unless there are now more or fewer.
     restPoses_ = landedPoses();
+    if (restPoses_.size() != settings.dice.size()) restPoses_ = waitingPoses(rollConfig(), settings.dice.size());
 
     settings_ = settings;
     MatchConfig config;
@@ -106,7 +107,14 @@ void GameFlow::newMatch(const GameSettings& settings) {
 
 void GameFlow::startTurn() {
     match_->startTurn();
-    enter(match_->firstPicker() == kHuman ? Stage::HumanPick : Stage::BotThinking);
+    enterPickOrRoll();
+}
+
+void GameFlow::enterPickOrRoll() {
+    if (match_->phase() == Phase::AwaitingPick)
+        enter(match_->currentPicker() == kHuman ? Stage::HumanPick : Stage::BotThinking);
+    else
+        enter(Stage::ReadyToRoll);
 }
 
 void GameFlow::enter(Stage s) {
@@ -117,7 +125,7 @@ void GameFlow::enter(Stage s) {
 void GameFlow::pick(DieIndex die) {
     if (!canPick()) throw std::logic_error(std::string("GameFlow::pick in stage ") + stageName(stage_));
     match_->pick(kHuman, die);
-    enter(Stage::ReadyToRoll);
+    enterPickOrRoll();
 }
 
 void GameFlow::roll() {
@@ -125,8 +133,8 @@ void GameFlow::roll() {
     const RollRequest& request = match_->roll();
     std::vector<int> pips;
     std::vector<ShapeId> shapes;
-    for (DieIndex d = 0; d < kNumDice; ++d) {
-        pips.push_back(d6Pips(*request.valueOfDie[d]));
+    for (DieIndex d = 0; d < match_->numDice(); ++d) {
+        pips.push_back(d6Pips(*request.valueOfDie[static_cast<std::size_t>(d)]));
         shapes.push_back(match_->die(d).shape);
     }
     const auto start = std::chrono::steady_clock::now();
@@ -155,7 +163,7 @@ void GameFlow::update(float seconds) {
     case Stage::BotThinking:
         if (stageTime_ >= timing.botThinkSeconds) {
             match_->pick(kBotPlayer, bot_->choose(*match_, kBotPlayer, botRng_));
-            enter(Stage::ReadyToRoll);
+            enterPickOrRoll();
         }
         break;
     case Stage::Lifting:
@@ -192,7 +200,7 @@ std::vector<sim::Pose> GameFlow::landedPoses() const {
     const bool rolled = stage_ == Stage::Lifting || stage_ == Stage::Rolling || stage_ == Stage::Settling ||
                         stage_ == Stage::Revealed || stage_ == Stage::GameOver;
     if (!match_ || !rolled || playback_.empty()) return restPoses_;
-    std::vector<sim::Pose> poses(kNumDice);
+    std::vector<sim::Pose> poses(playback_.numDice());
     const float end = playback_.roll().trajectory.duration();
     for (std::size_t i = 0; i < poses.size(); ++i) poses[i] = playback_.visualPoseAt(end, i);
     return poses;
@@ -200,7 +208,7 @@ std::vector<sim::Pose> GameFlow::landedPoses() const {
 
 std::vector<sim::Pose> GameFlow::dicePoses() const {
     if (!match_) return restPoses_;
-    std::vector<sim::Pose> poses(kNumDice);
+    std::vector<sim::Pose> poses(static_cast<std::size_t>(match_->numDice()));
     switch (stage_) {
     case Stage::BotThinking:
     case Stage::HumanPick:
