@@ -80,6 +80,12 @@ if(DICE_BUILD_SIM)
     # overflows emscripten's 64 KB default. Jolt's own targets use 1 MB.
     target_link_options(dice_sim INTERFACE -sSTACK_SIZE=1048576)
   endif()
+
+  # Turn flow at screen pace (bot timing, roll playback, reveal); headless.
+  add_library(dice_app STATIC src/app/game_flow.cpp)
+  target_include_directories(dice_app PUBLIC include)
+  target_link_libraries(dice_app PUBLIC dice_core dice_sim)
+  target_compile_options(dice_app PRIVATE ${DICE_WARNINGS})
 endif()
 
 # --- gfx (CPU side): meshes, camera, pip atlas, light frustum; no GL ----------
@@ -149,7 +155,7 @@ if(DICE_BUILD_GUI)
   target_compile_options(dice_gfx PRIVATE ${DICE_WARNINGS})
 
   hello_imgui_add_app(dice_game src/app/main.cpp)
-  target_link_libraries(dice_game PRIVATE dice_core dice_sim dice_gfx)
+  target_link_libraries(dice_game PRIVATE dice_core dice_sim dice_app dice_gfx)
   target_compile_options(dice_game PRIVATE ${DICE_WARNINGS})
 
   if(EMSCRIPTEN)
@@ -184,6 +190,16 @@ if(DICE_BUILD_TESTS)
       add_test(NAME sim_tests COMMAND node $<TARGET_FILE:sim_tests>)
     else()
       add_test(NAME sim_tests COMMAND sim_tests)
+    endif()
+
+    add_executable(app_tests tests/app_tests.cpp)
+    target_link_libraries(app_tests PRIVATE dice_app)
+    target_compile_options(app_tests PRIVATE ${DICE_WARNINGS})
+    if(EMSCRIPTEN)
+      target_link_options(app_tests PRIVATE -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
+      add_test(NAME app_tests COMMAND node $<TARGET_FILE:app_tests>)
+    else()
+      add_test(NAME app_tests COMMAND app_tests)
     endif()
   endif()
 

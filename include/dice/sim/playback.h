@@ -25,8 +25,9 @@ public:
     std::size_t numDice() const { return roll_.trajectory.numDice(); }
     const RollResult& roll() const { return roll_; }
 
-    // Pose to draw the die mesh with at the current time.
-    Pose visualPose(std::size_t die) const;
+    // Pose to draw the die mesh with at the current time, or at time t.
+    Pose visualPose(std::size_t die) const { return visualPoseAt(time_, die); }
+    Pose visualPoseAt(float t, std::size_t die) const;
 
 private:
     RollResult roll_;

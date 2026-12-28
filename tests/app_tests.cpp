@@ -1,0 +1,292 @@
+// Tests for the headless turn flow (GameFlow): it must play the same match as
+// the bare rules engine, show the scored values on the dice, and pace the
+// bot, roll and reveal without jumps.
+
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "dice/app/game_flow.h"
+#include "dice/core/bot.h"
+#include "dice/core/value.h"
+#include "dice/sim/d6_labels.h"
+
+namespace {
+
+using namespace dice;
+using namespace dice::app;
+using Stage = GameFlow::Stage;
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(cond)                                                                                        \
+    do {                                                                                                   \
+        ++g_checks;                                                                                        \
+        if (!(cond)) {                                                                                     \
+            ++g_failures;                                                                                  \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);                  \
+        }                                                                                                  \
+    } while (0)
+
+constexpr float kFrame = 1.0f / 60.0f;
+
+bool nearPose(const sim::Pose& a, const sim::Pose& b, float eps = 1e-3f) {
+    const sim::Vec3f& p = a.position;
+    const sim::Vec3f& q = b.position;
+    const float dot = a.orientation.x * b.orientation.x + a.orientation.y * b.orientation.y +
+                      a.orientation.z * b.orientation.z + a.orientation.w * b.orientation.w;
+    return std::fabs(p.x - q.x) < eps && std::fabs(p.y - q.y) < eps && std::fabs(p.z - q.z) < eps &&
+           std::fabs(dot) > 1 - eps;
+}
+
+// Pips on the face of the mesh that points up.
+int shownValue(const sim::Pose& pose) { return sim::d6BaseLabel(sim::d6TopFace(pose.orientation).face); }
+
+int pipsOf(const ValuePtr& v) { return static_cast<int>(dynamic_cast<const IntValue&>(*v).get()); }
+
+// Ticks until the flow waits for input (or the match ends). Returns false if
+// it never does.
+bool runUntilInput(GameFlow& f) {
+    for (int i = 0; i < 100000; ++i) {
+        if (f.canPick() || f.canRoll() || f.canNextTurn() || f.stage() == Stage::GameOver) return true;
+        f.update(kFrame);
+    }
+    return false;
+}
+
+void testFullMatchMatchesRules() {
+    for (uint64_t seed : {1ull, 2ull, 3ull, 77ull, 0xabcdefull}) {
+        GameFlow f;
+        GameSettings s;
+        s.seed = seed;
+        s.targetScore = 20;
+        f.newMatch(s);
+
+        std::vector<DieIndex> humanPicks;
+        bool valuesShown = true, finished = false;
+        for (int step = 0; step < 200 && !finished; ++step) {
+            if (!runUntilInput(f)) break;
+            if (f.canPick()) {
+                const DieIndex d = static_cast<DieIndex>(f.match().turn() % 2);
+                humanPicks.push_back(d);
+                f.pick(d);
+            } else if (f.canRoll()) {
+                f.roll();
+            } else {
+                // Revealed or GameOver: the dice show the values just scored.
+                const std::vector<sim::Pose> poses = f.dicePoses();
+                for (DieIndex d = 0; d < kNumDice; ++d)
+                    valuesShown = valuesShown && shownValue(poses[d]) == pipsOf(f.match().currentRoll().valueOfDie[d]);
+                if (f.canNextTurn()) f.nextTurn();
+                else finished = true;
+            }
+        }
+        CHECK(finished);
+        CHECK(valuesShown);
+        CHECK(f.match().winner().has_value());
+
+        // Replay with the bare rules engine and the same bot stream.
+        MatchConfig c;
+        c.seed = seed;
+        c.targetScore = 20;
+        c.dice = s.dice;
+        Match m(c);
+        GreedyMeanBot bot;
+        Rng botRng(deriveSeed(seed, stream::kBot, static_cast<uint64_t>(kBotPlayer)));
+        std::size_t nextHumanPick = 0;
+        while (m.phase() != Phase::GameOver) {
+            m.startTurn();
+            if (m.firstPicker() == kHuman) {
+                CHECK(nextHumanPick < humanPicks.size());
+                if (nextHumanPick >= humanPicks.size()) return;
+                m.pick(kHuman, humanPicks[nextHumanPick++]);
+            } else {
+                m.pick(kBotPlayer, bot.choose(m, kBotPlayer, botRng));
+            }
+            m.roll();
+            m.reveal();
+            if (m.phase() == Phase::Revealed) m.nextTurn();
+        }
+        CHECK(nextHumanPick == humanPicks.size());
+        const auto& a = f.match().history();
+        const auto& b = m.history();
+        bool same = a.size() == b.size();
+        for (std::size_t i = 0; same && i < a.size(); ++i) {
+            same = a[i].firstPicker == b[i].firstPicker && a[i].dieOfPlayer == b[i].dieOfPlayer &&
+                   a[i].throwSeed == b[i].throwSeed && a[i].scoresAfter == b[i].scoresAfter;
+        }
+        CHECK(same);
+        CHECK(f.match().winner() == m.winner());
+    }
+}
+
+// Starts a match (seed >= `from`) whose first turn is picked by `who`.
+uint64_t seedWithFirstPicker(PlayerIndex who, uint64_t from = 1) {
+    for (uint64_t seed = from;; ++seed) {
+        Match m({seed, 30, GameSettings{}.dice});
+        m.startTurn();
+        if (m.firstPicker() == who) return seed;
+    }
+}
+
+void testBotThinkingAndGuards() {
+    GameFlow f;
+    GameSettings s;
+    s.seed = seedWithFirstPicker(kBotPlayer);
+    f.newMatch(s);
+    CHECK(f.stage() == Stage::BotThinking);
+    CHECK(!f.canPick() && !f.canRoll() && !f.canNextTurn());
+    bool threw = false;
+    try {
+        f.pick(0);
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    threw = false;
+    try {
+        f.roll();
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+
+    f.update(f.timing.botThinkSeconds - 0.05f);
+    CHECK(f.stage() == Stage::BotThinking);
+    f.update(0.1f);
+    CHECK(f.stage() == Stage::ReadyToRoll);
+    CHECK(f.match().phase() == Phase::ReadyToRoll);
+    CHECK(f.canRoll());
+
+    // The human picks first: nothing happens until they do.
+    GameFlow g;
+    s.seed = seedWithFirstPicker(kHuman);
+    g.newMatch(s);
+    CHECK(g.stage() == Stage::HumanPick);
+    g.update(10.0f);
+    CHECK(g.stage() == Stage::HumanPick && g.canPick());
+    g.pick(1);
+    CHECK(g.match().dieOf(kHuman) == 1 && g.match().dieOf(kBotPlayer) == 0);
+
+    bool rejected = false;
+    try {
+        GameSettings bad;
+        bad.bot = "no-such-bot";
+        g.newMatch(bad);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    CHECK(rejected);
+    CHECK(g.stage() == Stage::ReadyToRoll); // the running match is untouched
+}
+
+void testRollPacingAndScores() {
+    GameFlow f;
+    GameSettings s;
+    s.seed = seedWithFirstPicker(kHuman, 5);
+    f.newMatch(s);
+    const std::vector<sim::Pose> waiting = GameFlow::waitingPoses(f.rollConfig());
+    f.update(f.timing.returnSeconds + 0.01f);
+    bool atWaiting = true;
+    for (DieIndex d = 0; d < kNumDice; ++d) atWaiting = atWaiting && nearPose(f.dicePoses()[d], waiting[d]);
+    CHECK(atWaiting);
+
+    f.pick(0);
+    f.roll();
+    CHECK(f.stage() == Stage::Lifting);
+    CHECK(!f.playback().empty());
+    // The lift starts where the dice wait and ends at the throw's first frame.
+    bool liftStart = true, liftEnd = true;
+    for (DieIndex d = 0; d < kNumDice; ++d) liftStart = liftStart && nearPose(f.dicePoses()[d], waiting[d]);
+    f.update(f.timing.liftSeconds - 1e-4f);
+    for (DieIndex d = 0; d < kNumDice; ++d)
+        liftEnd = liftEnd && nearPose(f.dicePoses()[d], f.playback().visualPoseAt(0, d), 1e-2f);
+    CHECK(liftStart);
+    CHECK(liftEnd);
+    f.update(2e-4f);
+    CHECK(f.stage() == Stage::Rolling);
+
+    // Playback runs at playbackSpeed: the roll lasts duration / speed.
+    const float wall = f.playback().roll().trajectory.duration() / f.playbackSpeed;
+    f.update(wall * 0.5f);
+    CHECK(f.stage() == Stage::Rolling && !f.valuesRevealed());
+    f.update(wall * 0.5f + 1e-3f);
+    CHECK(f.stage() == Stage::Settling && !f.valuesRevealed());
+    CHECK(f.displayedScore(kHuman) == 0 && f.match().score(kHuman) == 0);
+
+    f.update(f.timing.revealDelaySeconds);
+    CHECK(f.valuesRevealed());
+    const double total = f.match().score(kHuman);
+    CHECK(total >= 1 && total <= 6);
+    // Scores count up smoothly from the old total to the new one.
+    double last = f.displayedScore(kHuman);
+    CHECK(last < total);
+    bool monotonic = true;
+    for (float t = 0; t < f.timing.scoreCountSeconds; t += kFrame) {
+        f.update(kFrame);
+        const double now = f.displayedScore(kHuman);
+        monotonic = monotonic && now >= last && now <= total;
+        last = now;
+    }
+    CHECK(monotonic);
+    f.update(kFrame);
+    CHECK(f.displayedScore(kHuman) == total);
+
+    // Next turn: the dice leave from where they landed, then wait again.
+    if (f.canNextTurn()) {
+        const std::vector<sim::Pose> landed = f.dicePoses();
+        f.nextTurn();
+        bool fromLanded = true, backHome = true;
+        for (DieIndex d = 0; d < kNumDice; ++d) fromLanded = fromLanded && nearPose(f.dicePoses()[d], landed[d]);
+        f.update(f.timing.returnSeconds);
+        for (DieIndex d = 0; d < kNumDice; ++d) backHome = backHome && nearPose(f.dicePoses()[d], waiting[d]);
+        CHECK(fromLanded);
+        CHECK(backHome);
+        CHECK(f.displayedScore(kHuman) == total);
+    }
+}
+
+void testDeterministic() {
+    // Same seed and inputs, same match, whatever the frame rate.
+    auto play = [](float frame) {
+        GameFlow f;
+        GameSettings s;
+        s.seed = 99;
+        s.targetScore = 15;
+        f.newMatch(s);
+        while (f.stage() != Stage::GameOver) {
+            if (f.canPick()) f.pick(0);
+            else if (f.canRoll()) f.roll();
+            else if (f.canNextTurn()) f.nextTurn();
+            else f.update(frame);
+        }
+        return f.match().history();
+    };
+    const auto a = play(1.0f / 30), b = play(1.0f / 144);
+    bool same = a.size() == b.size();
+    for (std::size_t i = 0; same && i < a.size(); ++i)
+        same = a[i].throwSeed == b[i].throwSeed && a[i].scoresAfter == b[i].scoresAfter;
+    CHECK(same);
+}
+
+} // namespace
+
+int main() {
+    const std::vector<std::pair<const char*, std::function<void()>>> tests = {
+        {"full match matches rules", testFullMatchMatchesRules},
+        {"bot thinking and guards", testBotThinkingAndGuards},
+        {"roll pacing and scores", testRollPacingAndScores},
+        {"deterministic", testDeterministic},
+    };
+    for (const auto& [name, fn] : tests) {
+        const int before = g_failures;
+        fn();
+        std::printf("%-30s %s\n", name, g_failures == before ? "ok" : "FAILED");
+    }
+    std::printf("%d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

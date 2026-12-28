@@ -16,8 +16,8 @@ void RollPlayback::advance(float seconds) {
     time_ = time_ + seconds > end ? end : time_ + seconds;
 }
 
-Pose RollPlayback::visualPose(std::size_t die) const {
-    Pose p = roll_.trajectory.sample(time_, die);
+Pose RollPlayback::visualPoseAt(float t, std::size_t die) const {
+    Pose p = roll_.trajectory.sample(t, die);
     p.orientation = p.orientation * labelRotations_[die];
     return p;
 }

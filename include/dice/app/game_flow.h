@@ -1,0 +1,123 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "dice/core/bot.h"
+#include "dice/core/die.h"
+#include "dice/core/match.h"
+#include "dice/core/rng.h"
+#include "dice/sim/playback.h"
+#include "dice/sim/roll_sim.h"
+#include "dice/sim/trajectory.h"
+
+namespace dice::app {
+
+constexpr PlayerIndex kHuman = 0;
+constexpr PlayerIndex kBotPlayer = 1;
+
+// Chosen when a match starts; fixed for the match.
+struct GameSettings {
+    uint64_t seed = 1;
+    double targetScore = 30.0;
+    std::string bot = "greedy";
+    std::array<DieSpec, kNumDice> dice{standardD6("Red", {0.80f, 0.12f, 0.10f}),
+                                       standardD6("Blue", {0.15f, 0.30f, 0.85f})};
+};
+
+// Pacing of everything that isn't physics. All in wall-clock seconds.
+struct FlowTiming {
+    float botThinkSeconds = 0.9f;
+    float liftSeconds = 0.2f;         // dice rise from their waiting spots into the throw
+    float revealDelaySeconds = 0.25f; // pause after the dice settle, before scoring
+    float scoreCountSeconds = 0.7f;   // displayed scores count up to the new totals
+    float returnSeconds = 0.5f;       // dice glide back to their waiting spots for a new turn
+};
+
+// Runs a match between the human (player 0) and a bot (player 1) at the pace
+// of the screen: bot thinking time, the roll animation, the reveal and the
+// score count-up. Owns the rules (Match), the bot and the roll simulator; has
+// no GUI or GL dependencies. The front end calls update() every frame,
+// draws dicePoses(), and calls the actions when their can*() is true (they
+// throw std::logic_error otherwise).
+class GameFlow {
+public:
+    enum class Stage {
+        BotThinking, // bot picks first and is "deliberating"
+        HumanPick,   // human picks first
+        ReadyToRoll, // dice assigned, waiting for roll()
+        Lifting,     // dice rise from their waiting spots to the throw start
+        Rolling,     // pre-simulated roll playing back
+        Settling,    // dice at rest; values shown after a short pause
+        Revealed,    // scores applied, no winner yet
+        GameOver,
+    };
+
+    explicit GameFlow(const sim::RollConfig& rollConfig = {});
+
+    void newMatch(const GameSettings& settings);
+    void update(float seconds);
+
+    bool canPick() const { return stage_ == Stage::HumanPick; }
+    void pick(DieIndex die);
+    bool canRoll() const { return stage_ == Stage::ReadyToRoll; }
+    void roll();
+    bool canNextTurn() const { return stage_ == Stage::Revealed; }
+    void nextTurn();
+
+    // Takes effect from the next roll.
+    void setRollConfig(const sim::RollConfig& config);
+    const sim::RollConfig& rollConfig() const { return simulator_.config(); }
+    float playbackSpeed = 0.65f;
+    FlowTiming timing;
+
+    bool hasMatch() const { return match_ != nullptr; }
+    const Match& match() const { return *match_; }
+    const GameSettings& settings() const { return settings_; }
+    const Bot& bot() const { return *bot_; }
+    Stage stage() const { return stage_; }
+    float stageSeconds() const { return stageTime_; }
+
+    // True once this turn's values are on display (after Settling).
+    bool valuesRevealed() const { return stage_ == Stage::Revealed || stage_ == Stage::GameOver; }
+    // Scores as shown: they count up to the match's scores after a reveal.
+    double displayedScore(PlayerIndex p) const;
+    // Pose of each die's mesh right now (labels already applied).
+    std::vector<sim::Pose> dicePoses() const;
+
+    // The current turn's roll; empty until the first roll of the match.
+    const sim::RollPlayback& playback() const { return playback_; }
+    double lastSimMilliseconds() const { return simMilliseconds_; }
+
+    // Where the dice wait between rolls, near the player's edge.
+    static std::vector<sim::Pose> waitingPoses(const sim::RollConfig& config);
+
+private:
+    void enter(Stage s);
+    void startTurn();
+
+    sim::RollSimulator simulator_;
+    GameSettings settings_;
+    std::unique_ptr<Match> match_;
+    std::unique_ptr<Bot> bot_;
+    Rng botRng_{0};
+
+    Stage stage_ = Stage::HumanPick;
+    float stageTime_ = 0;
+
+    sim::RollPlayback playback_;
+    double simMilliseconds_ = 0;
+    std::vector<sim::Pose> returnFrom_; // poses when the dice started gliding back
+    float returnTime_ = 0;
+    std::vector<sim::Pose> liftFrom_; // poses when roll() was called
+    std::array<double, kNumPlayers> scoreFrom_{};
+    float scoreTime_ = 0; // since the last reveal
+};
+
+const char* stageName(GameFlow::Stage s);
+
+} // namespace dice::app
