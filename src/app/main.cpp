@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "hello_imgui/hello_imgui.h"
@@ -41,15 +42,20 @@ constexpr ImVec4 kBotColor{0.62f, 0.68f, 0.80f, 1.0f};
 glm::vec3 toLinear(const Rgb& c) { return {c.r * c.r, c.g * c.g, c.b * c.b}; }
 ImVec4 toImColor(const Rgb& c, float alpha = 1.0f) { return {c.r, c.g, c.b, alpha}; }
 
-// Die colors, assigned in tray order.
+// Die colors: dark enough for the white numbers, and the green brighter
+// than the felt. Shuffled once per app start (AppState::colorOrder) and
+// handed out in tray order, so the dice of a game never share a color.
 struct NamedColor {
     const char* name;
     Rgb rgb;
 };
-constexpr NamedColor kPalette[kMaxDice] = {
-    {"Red", {0.80f, 0.12f, 0.10f}},    {"Blue", {0.15f, 0.30f, 0.85f}},  {"Green", {0.12f, 0.55f, 0.25f}},
+constexpr NamedColor kPalette[] = {
+    {"Red", {0.80f, 0.12f, 0.10f}},    {"Blue", {0.15f, 0.30f, 0.85f}},   {"Green", {0.18f, 0.62f, 0.24f}},
     {"Orange", {0.90f, 0.50f, 0.10f}}, {"Purple", {0.50f, 0.22f, 0.70f}}, {"Teal", {0.08f, 0.55f, 0.58f}},
+    {"Pink", {0.85f, 0.30f, 0.55f}},   {"Charcoal", {0.20f, 0.20f, 0.23f}},
 };
+constexpr std::size_t kPaletteSize = sizeof(kPalette) / sizeof(kPalette[0]);
+static_assert(kPaletteSize >= static_cast<std::size_t>(kMaxDice), "every die needs its own color");
 
 struct AppState {
     std::string glVersion, renderer, rendererError;
@@ -62,6 +68,7 @@ struct AppState {
     // dice come from the start screen's counts, one per shape in kAllShapes.
     app::GameSettings pending;
     std::array<int, kAllShapes.size()> diceCounts{0, 2, 0, 0, 0, 0};
+    std::array<std::size_t, kPaletteSize> colorOrder{}; // die i gets kPalette[colorOrder[i]]
     bool randomSeed = true;
 
     // Shown brightness per die, easing toward 1 (in play) or kDimmed.
@@ -79,6 +86,16 @@ uint64_t freshSeed() {
     return splitmix64(state);
 }
 
+// A random order of the palette for this run of the app (cosmetic: not
+// tied to any game seed).
+std::array<std::size_t, kPaletteSize> shuffledColors() {
+    std::array<std::size_t, kPaletteSize> order{};
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    Rng rng(freshSeed());
+    for (std::size_t i = order.size() - 1; i > 0; --i) std::swap(order[i], order[rng.below(i + 1)]);
+    return order;
+}
+
 int totalDice(const AppState& s) {
     int total = 0;
     for (int n : s.diceCounts) total += n;
@@ -90,7 +107,7 @@ std::vector<DieSpec> diceFromCounts(const AppState& s) {
     std::vector<DieSpec> dice;
     for (std::size_t i = 0; i < kAllShapes.size(); ++i)
         for (int k = 0; k < s.diceCounts[i]; ++k) {
-            const NamedColor& c = kPalette[dice.size() % kMaxDice];
+            const NamedColor& c = kPalette[s.colorOrder[dice.size()]];
             dice.push_back(standardDie(kAllShapes[i], std::string(c.name) + " " + shapeName(kAllShapes[i]), c.rgb));
         }
     return dice;
@@ -634,8 +651,10 @@ void drawBackground(AppState& s) {
     const int h = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
     std::vector<gfx::DieDrawable> dice;
     const std::vector<sim::Pose> poses = s.flow.dicePoses();
-    for (std::size_t d = 0; d < poses.size(); ++d) {
-        const DieSpec& die = s.flow.settings().dice[d];
+    // Before the first game the table shows the default dice in this run's colors.
+    const std::vector<DieSpec>& specs = s.flow.hasMatch() ? s.flow.settings().dice : s.pending.dice;
+    for (std::size_t d = 0; d < poses.size() && d < specs.size(); ++d) {
+        const DieSpec& die = specs[d];
         dice.push_back({poses[d], toLinear(die.color), die.shape, s.brightness[d]});
     }
     s.scene.render(w, h, dice);
@@ -656,6 +675,8 @@ void showGui(AppState& s) {
 
 int main(int, char**) {
     AppState state;
+    state.colorOrder = shuffledColors();
+    state.pending.dice = diceFromCounts(state); // what the table shows before the first game
 
     HelloImGui::RunnerParams params;
     params.appWindowParams.windowTitle = "dice game";

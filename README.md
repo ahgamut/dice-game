@@ -25,6 +25,10 @@ equal totals mean play continues.
 | Next turn | Next turn | Space / Enter |
 | Play again (game over) | Play again | Space / Enter |
 
+Dice get their colors at random each time the game starts (red, blue,
+green, orange, purple, teal, pink, charcoal; never two alike), and keep them
+until it closes.
+
 The Settings window (button on the scoreboard) chooses the bot and the seed
 for the next game, the roll speed and bot thinking time, the shadow options,
 and has a debug section (gravity, trajectory overlay, GL info).
