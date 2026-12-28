@@ -34,6 +34,7 @@ const char* stageName(GameFlow::Stage s) {
     case GameFlow::Stage::ReadyToRoll: return "ReadyToRoll";
     case GameFlow::Stage::Rolling: return "Rolling";
     case GameFlow::Stage::Settling: return "Settling";
+    case GameFlow::Stage::Applying: return "Applying";
     case GameFlow::Stage::Revealed: return "Revealed";
     case GameFlow::Stage::GameOver: return "GameOver";
     }
@@ -168,11 +169,12 @@ void GameFlow::update(float seconds) {
         break;
     case Stage::Settling:
         if (stageTime_ >= timing.revealDelaySeconds) {
-            for (PlayerIndex p = 0; p < kNumPlayers; ++p) scoreFrom_[p] = match_->score(p);
-            scoreTime_ = 0;
-            match_->reveal();
-            enter(match_->phase() == Phase::GameOver ? Stage::GameOver : Stage::Revealed);
+            if (facesChangedAfterSettling()) enter(Stage::Applying);
+            else reveal();
         }
+        break;
+    case Stage::Applying:
+        if (stageTime_ >= timing.effectSeconds) reveal();
         break;
     case Stage::HumanPick:
     case Stage::ReadyToRoll:
@@ -191,11 +193,30 @@ bool GameFlow::dieInPlay(DieIndex die) const {
     case Stage::ReadyToRoll:
     case Stage::Rolling:
     case Stage::Settling:
+    case Stage::Applying:
     case Stage::Revealed:
     case Stage::GameOver:
         break;
     }
     return die == match_->dieOf(kHuman) || die == match_->dieOf(kBotPlayer);
+}
+
+bool GameFlow::facesChangedAfterSettling() const {
+    const RollRequest& r = match_->currentRoll();
+    for (DieIndex d = 0; d < match_->numDice(); ++d) {
+        const auto& before = r.settledFacesOfDie[static_cast<std::size_t>(d)];
+        const auto& after = match_->faceValues(d);
+        for (std::size_t f = 0; f < before.size() && f < after.size(); ++f)
+            if (before[f]->numberize() != after[f]->numberize()) return true;
+    }
+    return false;
+}
+
+void GameFlow::reveal() {
+    for (PlayerIndex p = 0; p < kNumPlayers; ++p) scoreFrom_[p] = match_->score(p);
+    scoreTime_ = 0;
+    match_->reveal();
+    enter(match_->phase() == Phase::GameOver ? Stage::GameOver : Stage::Revealed);
 }
 
 double GameFlow::displayedScore(PlayerIndex p) const {
@@ -210,8 +231,12 @@ std::vector<std::string> GameFlow::labelTexts(std::size_t die) const {
         return textsBeforeRoll_[die];
     const ShapeId shape = settings_.dice[die].shape;
     const sim::ShapeGeometry& g = sim::shapeGeometry(shape);
+    // Rolling (after the switch) and Settling show the faces as they settled.
+    const bool settledView = match_ && (stage_ == Stage::Rolling || stage_ == Stage::Settling) &&
+                             die < match_->currentRoll().settledFacesOfDie.size();
     const std::vector<ValuePtr>& faces =
-        match_ ? match_->faceValues(static_cast<DieIndex>(die)) : standardFaces(shape).values;
+        settledView ? match_->currentRoll().settledFacesOfDie[die]
+                    : (match_ ? match_->faceValues(static_cast<DieIndex>(die)) : standardFaces(shape).values);
     std::vector<std::string> texts;
     for (std::size_t r = 0; r < g.readings.size(); ++r) {
         const auto face = static_cast<std::size_t>(sim::faceOfReading(g, static_cast<int>(r)));
@@ -221,7 +246,8 @@ std::vector<std::string> GameFlow::labelTexts(std::size_t die) const {
 }
 
 std::vector<GameFlow::RestingDie> GameFlow::landedDice() const {
-    const bool rolled = stage_ == Stage::Rolling || stage_ == Stage::Settling || stage_ == Stage::Revealed ||
+    const bool rolled = stage_ == Stage::Rolling || stage_ == Stage::Settling || stage_ == Stage::Applying ||
+                        stage_ == Stage::Revealed ||
                         stage_ == Stage::GameOver;
     if (!match_ || !rolled || playback_.empty()) return rest_;
     std::vector<RestingDie> dice;
@@ -232,7 +258,7 @@ std::vector<GameFlow::RestingDie> GameFlow::landedDice() const {
 
 std::vector<sim::Pose> GameFlow::dicePoses() const {
     std::vector<sim::Pose> poses;
-    const bool rolling = match_ && (stage_ == Stage::Rolling || stage_ == Stage::Settling ||
+    const bool rolling = match_ && (stage_ == Stage::Rolling || stage_ == Stage::Settling || stage_ == Stage::Applying ||
                                     stage_ == Stage::Revealed || stage_ == Stage::GameOver);
     if (rolling) {
         for (std::size_t i = 0; i < playback_.numDice(); ++i) poses.push_back(playback_.visualPose(i));

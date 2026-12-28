@@ -271,6 +271,63 @@ void testFacesSwitchMidRoll() {
     CHECK(switched);
 }
 
+// Level 5: dice show their settled values first; when a preset changed some
+// die after it settled, an Applying step shows the change before scoring;
+// otherwise scoring follows directly.
+void testLevel5EffectStep() {
+    GameSettings s;
+    s.targetScore = 1e9;
+    s.level = 5;
+    s.loading = 0.6;
+    s.dice = {standardDie(ShapeId::D6, "A", {}), standardDie(ShapeId::D8, "B", {}), standardDie(ShapeId::D12, "C", {})};
+    s.seed = 21;
+    GameFlow f;
+    f.newMatch(s);
+    int applied = 0, direct = 0;
+    bool settledShown = true, finalShown = true, onlyWhenChanged = true;
+    for (int turn = 0; turn < 40; ++turn) {
+        runUntilInput(f);
+        for (int pick = 0; pick < 2 && f.canPick(); ++pick) {
+            const std::vector<DieIndex> free = f.match().freeDice();
+            f.pick(free[static_cast<std::size_t>(turn) % free.size()]);
+            runUntilInput(f);
+        }
+        runUntilInput(f);
+        if (!f.canRoll()) break;
+        f.roll();
+        while (f.stage() == Stage::Rolling) f.update(kFrame);
+        // Settling: every die shows the value it settled on.
+        const RollRequest& r = f.match().currentRoll();
+        for (std::size_t d = 0; d < 3; ++d)
+            settledShown = settledShown && shownText(f, d, f.dicePoses()[d]) == r.settledValueOfDie[d]->displayScore().text;
+        bool changed = false;
+        for (std::size_t d = 0; d < 3; ++d) {
+            const auto& before = r.settledFacesOfDie[d];
+            const auto& after = f.match().faceValues(static_cast<DieIndex>(d));
+            for (std::size_t k = 0; k < before.size(); ++k) changed = changed || before[k]->numberize() != after[k]->numberize();
+        }
+        f.update(f.timing.revealDelaySeconds + 1e-3f);
+        if (f.stage() == Stage::Applying) {
+            ++applied;
+            onlyWhenChanged = onlyWhenChanged && changed;
+            for (std::size_t d = 0; d < 3; ++d)
+                finalShown = finalShown && shownText(f, d, f.dicePoses()[d]) == r.valueOfDie[d]->displayScore().text;
+            CHECK(!f.valuesRevealed());
+            f.update(f.timing.effectSeconds + 1e-3f);
+        } else {
+            ++direct;
+            onlyWhenChanged = onlyWhenChanged && !changed;
+        }
+        CHECK(f.valuesRevealed());
+        if (f.canNextTurn()) f.nextTurn();
+    }
+    CHECK(settledShown);
+    CHECK(finalShown);
+    CHECK(onlyWhenChanged);
+    CHECK(applied > 3 && direct > 3);
+    std::printf("  level 5: %d turns with a visible effect, %d without\n", applied, direct);
+}
+
 // Every shape at once, and the dice wait at their own resting heights.
 void testSixShapesMatch() {
     GameSettings s;
@@ -464,6 +521,7 @@ int main() {
         {"six shapes match", testSixShapesMatch},
         {"levels through the flow", testLevelsThroughFlow},
         {"faces switch mid-roll", testFacesSwitchMidRoll},
+        {"level 5 effect step", testLevel5EffectStep},
         {"bot thinking and guards", testBotThinkingAndGuards},
         {"roll pacing and scores", testRollPacingAndScores},
         {"deterministic", testDeterministic},

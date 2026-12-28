@@ -85,6 +85,7 @@ uniform int uCreaseAo;
 uniform vec3 uTrayInner; // half width, wall height, half depth
 uniform vec2 uViewport;
 uniform float uLabelStrength; // fades a die's numbers out (0) and in (1)
+uniform float uLabelBlur;     // blurs them (0 sharp, 1 about three mip levels softer)
 
 out vec4 fragColor;
 
@@ -167,7 +168,8 @@ void main() {
     if (uUseLabels != 0 && cell >= 0) {
         int columns = int(uAtlasGrid.x);
         vec2 origin = vec2(float(cell - (cell / columns) * columns), float(cell / columns));
-        ink = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / uAtlasGrid).r * uLabelStrength;
+        ink = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / uAtlasGrid, 3.0 * uLabelBlur).r * uLabelStrength *
+              (1.0 - 0.35 * uLabelBlur);
         // Darken the rim of each digit so it reads as engraved.
         float rim = 4.0 * ink * (1.0 - ink);
         albedo = mix(albedo, uLabelColor, ink) * (1.0 - 0.6 * rim);
@@ -256,6 +258,7 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     u_.viewport = loc("uViewport");
     u_.atlasGrid = loc("uAtlasGrid");
     u_.labelStrength = loc("uLabelStrength");
+    u_.labelBlur = loc("uLabelBlur");
 
     // The atlas and the shadow map are different sampler types, so they
     // must never share a texture unit, even while one is unused.
@@ -486,6 +489,7 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
         }
         glUniform1iv(u_.faceLabel, 20, cells);
         glUniform1f(u_.labelStrength, dice[i].labelStrength);
+        glUniform1f(u_.labelBlur, dice[i].labelBlur);
         drawObject({&dieMeshes_[shape], dieModels[i], dice[i].color, kPlastic, 0.55f, 80});
     }
 
@@ -572,6 +576,7 @@ GLuint SceneRenderer::renderDiePreview(const DieDrawable& die, int size) {
     glUniform2f(u_.atlasGrid, static_cast<float>(kLabelAtlasColumns), static_cast<float>(kLabelAtlasRows));
     glUniform1i(u_.useLabels, 1);
     glUniform1f(u_.labelStrength, 1.0f);
+    glUniform1f(u_.labelBlur, 0.0f);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, atlas_);
     GLint cells[20];

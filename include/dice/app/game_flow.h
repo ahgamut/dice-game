@@ -34,6 +34,7 @@ struct GameSettings {
 struct FlowTiming {
     float botThinkSeconds = 0.9f;
     float revealDelaySeconds = 0.25f; // pause after the dice settle, before scoring
+    float effectSeconds = 0.9f;       // level 5: dice changed after settling update visibly, before scoring
     float scoreCountSeconds = 0.7f;   // displayed scores count up to the new totals
 };
 
@@ -53,6 +54,7 @@ public:
         ReadyToRoll, // dice assigned, waiting for roll()
         Rolling,     // pre-simulated roll playing back, from where the dice lay
         Settling,    // dice at rest; values shown after a short pause
+        Applying,    // level 5: dice whose faces changed after settling show it, then scoring
         Revealed,    // scores applied, no winner yet
         GameOver,
     };
@@ -98,7 +100,8 @@ public:
     std::vector<sim::Pose> dicePoses() const;
     // The text on each of a die's label slots (its shape's readings): its
     // face values in the standard layout. A roll that brings new faces shows
-    // the old ones until the die's mid-tumble label switch. Before a match,
+    // the old ones until the die's mid-tumble label switch; on level 5 it
+    // shows the faces as settled until the Applying stage. Before a match,
     // the standard faces.
     std::vector<std::string> labelTexts(std::size_t die) const;
 
@@ -115,6 +118,9 @@ private:
     void startTurn();
     // After a pick: the next picker's stage, or ReadyToRoll.
     void enterPickOrRoll();
+    void reveal();
+    // Level 5: whether any die's faces changed after it settled.
+    bool facesChangedAfterSettling() const;
     std::vector<ShapeId> shapes() const;
     // A die lying on the table: its physical pose and the label rotation
     // its mesh currently shows (drawn as physical * labels).

@@ -20,6 +20,7 @@ struct DieDrawable {
     glm::vec3 color;  // body color, linear RGB
     ShapeId shape = ShapeId::D6;
     float labelStrength = 1.0f;      // 0 hides the die's numbers
+    float labelBlur = 0.0f;          // 0 sharp .. 1 blurred numbers
     std::vector<std::string> labels; // text per label slot (the shape's readings); empty: none
 };
 
@@ -104,7 +105,7 @@ private:
         GLint model, viewProj, lightViewProj, eye, baseColor, labelColor, useLabels, faceLabel, atlas, lightDir,
             lightColor, skyColor, groundColor, specular, shininess, material, grain, grainScale, useShadows,
             shadowMap, shadowTexel, shadowNormalOffset, occluders, creaseAo, trayInner, viewport, atlasGrid,
-            labelStrength;
+            labelStrength, labelBlur;
     } u_{};
     struct {
         GLint model, lightViewProj;

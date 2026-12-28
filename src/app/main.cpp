@@ -34,8 +34,9 @@ using app::kBotPlayer;
 using app::kHuman;
 using Stage = GameFlow::Stage;
 
-// How fast a die's numbers fade out and in.
+// How fast a die's numbers fade out and in, and blur and sharpen (level 5).
 constexpr float kFadeSeconds = 0.12f;
+constexpr float kBlurSeconds = 0.25f;
 // The inspector's die view, in font heights.
 constexpr float kInspectSize = 14.0f;
 
@@ -86,6 +87,9 @@ struct AppState {
     // ones fade in.
     std::array<float, kMaxDice> labelStrength{1, 1, 1, 1, 1, 1};
     std::array<std::vector<std::string>, kMaxDice> shownLabels;
+    // Level 5 effects: a changed die's numbers blur out, swap, and sharpen.
+    std::array<float, kMaxDice> labelBlur{};
+    std::array<bool, kMaxDice> blurring{};
 
     bool startScreen = true; // the start overlay is up
     bool showSettings = false;
@@ -428,6 +432,7 @@ void showActionPanel(AppState& s) {
     }
     case Stage::Rolling:
     case Stage::Settling:
+    case Stage::Applying:
         bigText("Rolling...");
         ImGui::TextDisabled("You have %s, the bot has %s.", m.die(m.dieOf(kHuman)).name.c_str(), m.die(m.dieOf(kBotPlayer)).name.c_str());
         break;
@@ -688,10 +693,22 @@ void drawBackground(AppState& s) {
             if (s.shownLabels[d].size() != target.size()) s.shownLabels[d] = target; // a new set of dice
             if (s.shownLabels[d] != target) {
                 // Mid-roll (new faces at the label switch): at once, hidden
-                // in the tumble. At rest: fade out, swap, fade in.
-                if (s.flow.stage() == Stage::Rolling || s.labelStrength[d] < 0.02f) s.shownLabels[d] = target;
-                else visible = false;
+                // in the tumble. After settling (level 5 effects): blur out,
+                // swap, sharpen. Otherwise at rest: fade out, swap, fade in.
+                if (s.flow.stage() == Stage::Rolling) {
+                    s.shownLabels[d] = target;
+                } else if (s.flow.stage() == Stage::Applying) {
+                    s.blurring[d] = true;
+                    if (s.labelBlur[d] >= 1.0f) s.shownLabels[d] = target;
+                } else if (s.labelStrength[d] < 0.02f) {
+                    s.shownLabels[d] = target;
+                } else {
+                    visible = false;
+                }
             }
+            if (s.blurring[d] && s.shownLabels[d] == target && s.labelBlur[d] <= 0.0f) s.blurring[d] = false;
+            const bool blurOut = s.blurring[d] && s.shownLabels[d] != target;
+            s.labelBlur[d] = std::min(1.0f, std::max(0.0f, s.labelBlur[d] + (blurOut ? 1 : -1) * dt / kBlurSeconds));
         }
         s.labelStrength[d] += ((visible ? 1.0f : 0.0f) - s.labelStrength[d]) * ease;
     }
@@ -712,7 +729,7 @@ void drawBackground(AppState& s) {
             for (std::size_t r = 0; r < g.readings.size(); ++r)
                 labels.push_back(std::to_string(g.baseLabels[r]));
         }
-        dice.push_back({poses[d], toLinear(die.color), die.shape, s.labelStrength[d], std::move(labels)});
+        dice.push_back({poses[d], toLinear(die.color), die.shape, s.labelStrength[d], s.labelBlur[d], std::move(labels)});
     }
     s.scene.render(w, h, dice);
 
