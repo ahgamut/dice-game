@@ -18,8 +18,9 @@ equal totals mean play continues.
 
 | Action | Mouse | Keys |
 |---|---|---|
-| Choose the dice, level and target (start screen) | the shape counters (2 to 6 dice), level buttons, loading and target sliders | |
-| Start a game (start screen) | Start | Space / Enter |
+| Leave the title screen | Start | Space / Enter |
+| Choose the game (selection screen) | level buttons and the slider under them, target score slider (up to 500), shape counters (2 to 6 dice) | |
+| Start the game (selection screen) | Play | Space / Enter |
 | Take a die (when it's your pick) | the "Take" buttons | 1 to 6 (the die's place in the tray) |
 | Look at all of a die's faces (during the picks) | click the die, then drag it in its window to turn it | Escape closes |
 | Roll | Roll | Space / Enter |

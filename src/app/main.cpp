@@ -91,7 +91,12 @@ struct AppState {
     std::array<float, kMaxDice> labelBlur{};
     std::array<bool, kMaxDice> blurring{};
 
-    bool startScreen = true; // the start overlay is up
+    // The overlays before a game: the title (at launch), then the game
+    // selection (also for every new game).
+    enum class Screen { Title, Selection, None };
+    Screen screen = Screen::Title;
+    bool selectionReady = false; // the selection screen was up last frame (ignores the key that opened it)
+    Rng cosmeticRng{1};          // for the loading slider's random position (seeded at launch)
     bool showSettings = false;
     bool showTrajectories = false;
     bool gameOverShown = false; // the popup opened once for this match
@@ -144,7 +149,7 @@ void startMatch(AppState& s) {
     if (s.randomSeed) s.pending.seed = freshSeed();
     s.flow.newMatch(s.pending);
     s.gameOverShown = false;
-    s.startScreen = false;
+    s.screen = AppState::Screen::None;
 }
 
 // Natively, text grows with the window (and starts a bit larger than ImGui's
@@ -454,7 +459,7 @@ void showActionPanel(AppState& s) {
         bigText(youWon ? "You win!" : "The bot wins");
         if (primaryButton("Play again  [Space]") || confirm) startMatch(s);
         ImGui::SameLine();
-        if (ImGui::Button("New game...", ImVec2(0, ImGui::GetFrameHeight() * 1.4f))) s.startScreen = true;
+        if (ImGui::Button("New game...", ImVec2(0, ImGui::GetFrameHeight() * 1.4f))) s.screen = AppState::Screen::Selection;
         break;
     }
     }
@@ -490,7 +495,7 @@ void showGameOverPopup(AppState& s) {
     ImGui::SameLine();
     if (ImGui::Button("New game...", ImVec2(0, 0))) {
         ImGui::CloseCurrentPopup();
-        s.startScreen = true;
+        s.screen = AppState::Screen::Selection;
     }
     ImGui::SameLine();
     if (ImGui::Button("Look at the table", ImVec2(0, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
@@ -498,32 +503,90 @@ void showGameOverPopup(AppState& s) {
     ImGui::EndPopup();
 }
 
-// Overlay before each new game: the title and the match options.
-void showStartScreen(AppState& s) {
-    if (!s.startScreen) return;
-    if (!ImGui::IsPopupOpen("Start")) ImGui::OpenPopup("Start");
+// A centered modal overlay for the screens before a game; false if not shown.
+bool beginOverlay(const char* id, float minWidthEm) {
+    if (!ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y * 0.45f), ImGuiCond_Always,
                             ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * 24, 0), ImVec2(FLT_MAX, FLT_MAX));
-    if (!ImGui::BeginPopupModal("Start", nullptr,
-                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
-                                    ImGuiWindowFlags_NoSavedSettings))
-        return;
-    auto centered = [](const char* text) {
-        const float avail = ImGui::GetContentRegionAvail().x, w = ImGui::CalcTextSize(text).x;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (avail - w) / 2));
-        ImGui::TextUnformatted(text);
-    };
+    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * minWidthEm, 0), ImVec2(FLT_MAX, FLT_MAX));
+    return ImGui::BeginPopupModal(id, nullptr,
+                                  ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+                                      ImGuiWindowFlags_NoSavedSettings);
+}
+
+void centeredText(const char* text) {
+    const float avail = ImGui::GetContentRegionAvail().x, w = ImGui::CalcTextSize(text).x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (avail - w) / 2));
+    ImGui::TextUnformatted(text);
+}
+
+bool confirmKey() {
+    return !ImGui::GetIO().WantTextInput && (ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false));
+}
+
+bool wideButton(const char* label) {
+    return ImGui::Button(label, ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight() * 1.6f));
+}
+
+// Picking a level puts the loading slider somewhere random.
+void pickLevel(AppState& s, int level) {
+    s.pending.level = level;
+    s.loadingSlider = static_cast<float>(s.cosmeticRng.uniform01());
+}
+
+// At launch: the name, one line, and Start.
+void showTitleScreen(AppState& s) {
+    if (s.screen != AppState::Screen::Title) return;
+    if (!beginOverlay("Title", 20)) return;
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 3.0f);
-    centered("dice game");
+    centeredText("dice game");
     ImGui::PopFont();
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    centered("Take a die, roll, and reach the target score first.");
+    centeredText("pick a die, reach the target first");
     ImGui::PopStyleColor();
     ImGui::Spacing();
+    ImGui::Spacing();
+    if (wideButton("Start  [Space]") || confirmKey()) {
+        ImGui::CloseCurrentPopup();
+        s.screen = AppState::Screen::Selection;
+        s.selectionReady = false;
+    }
+    ImGui::EndPopup();
+}
 
-    // The dice: a counter per shape, 2 to 6 in all.
+// Before every game: the level (and its unnamed loading slider), the
+// target score, and the dice.
+void showSelectionScreen(AppState& s) {
+    if (s.screen != AppState::Screen::Selection) {
+        s.selectionReady = false;
+        return;
+    }
+    if (!beginOverlay("Selection", 24)) return;
+    const float full = ImGui::GetContentRegionAvail().x;
+
+    // 1. Level and loading: no explanation, by design.
+    ImGui::SeparatorText("Level");
+    const float levelWidth = (full - ImGui::GetStyle().ItemSpacing.x * (kMaxLevel - kMinLevel)) / (kMaxLevel - kMinLevel + 1);
+    for (int level = kMinLevel; level <= kMaxLevel; ++level) {
+        if (level != kMinLevel) ImGui::SameLine();
+        char label[8];
+        std::snprintf(label, sizeof label, "%d", level);
+        const bool current = s.pending.level == level;
+        if (current) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        if (ImGui::Button(label, ImVec2(levelWidth, 0))) pickLevel(s, level);
+        if (current) ImGui::PopStyleColor();
+    }
+    ImGui::SetNextItemWidth(full);
+    ImGui::SliderFloat("##loading", &s.loadingSlider, 0.0f, 1.0f, "", ImGuiSliderFlags_NoInput);
+
+    // 2. Target score: slide only.
+    ImGui::SeparatorText("Target score");
+    int target = static_cast<int>(s.pending.targetScore);
+    ImGui::SetNextItemWidth(full);
+    if (ImGui::SliderInt("##target", &target, 5, 500, "%d", ImGuiSliderFlags_NoInput)) s.pending.targetScore = target;
+
+    // 3. The dice: a counter per shape, 2 to 6 in all.
     ImGui::SeparatorText("Dice");
     const int total = totalDice(s);
     if (ImGui::BeginTable("dice", 3, ImGuiTableFlags_SizingStretchSame)) {
@@ -552,44 +615,15 @@ void showStartScreen(AppState& s) {
     else
         ImGui::TextColored(kYouColor, "Choose at least %d dice (up to %d).", kMinDice, kMaxDice);
 
-    ImGui::SeparatorText("Match");
-    // Level and loading: no explanation, by design.
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("level");
-    for (int level = kMinLevel; level <= kMaxLevel; ++level) {
-        ImGui::SameLine();
-        char label[8];
-        std::snprintf(label, sizeof label, "%d", level);
-        const bool current = s.pending.level == level;
-        if (current) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 2.2f, 0))) s.pending.level = level;
-        if (current) ImGui::PopStyleColor();
-    }
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("loading").x -
-                            ImGui::GetStyle().ItemInnerSpacing.x);
-    ImGui::SliderFloat("loading", &s.loadingSlider, 0.0f, 1.0f, "");
-    int target = static_cast<int>(s.pending.targetScore);
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("target score").x -
-                            ImGui::GetStyle().ItemInnerSpacing.x);
-    if (ImGui::SliderInt("target score", &target, 5, 100)) s.pending.targetScore = target;
-    for (int preset : {20, 30, 50, 100}) {
-        if (preset != 20) ImGui::SameLine();
-        char label[8];
-        std::snprintf(label, sizeof label, "%d", preset);
-        const bool current = target == preset;
-        if (current) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 3, 0))) s.pending.targetScore = preset;
-        if (current) ImGui::PopStyleColor();
-    }
-
     ImGui::Spacing();
     ImGui::Spacing();
-    const bool keys = enoughDice && !ImGui::GetIO().WantTextInput &&
-                      (ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false));
+    // The key that opened this screen doesn't also start the game.
+    const bool keys = enoughDice && s.selectionReady && confirmKey();
+    s.selectionReady = true;
     ImGui::BeginDisabled(!enoughDice);
-    const bool start = ImGui::Button("Start  [Space]", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight() * 1.6f));
+    const bool play = wideButton("Play  [Space]");
     ImGui::EndDisabled();
-    if (start || keys) {
+    if (play || keys) {
         ImGui::CloseCurrentPopup();
         startMatch(s);
     }
@@ -632,13 +666,13 @@ void showSettings(AppState& s) {
     if (!s.confirmNewMatch) {
         if (ImGui::Button("New game...")) {
             if (inProgress) s.confirmNewMatch = true;
-            else s.startScreen = true;
+            else s.screen = AppState::Screen::Selection;
         }
     } else {
         ImGui::TextColored(kYouColor, "Abandon the current match?");
         if (ImGui::Button("Yes, start over")) {
             s.confirmNewMatch = false;
-            s.startScreen = true;
+            s.screen = AppState::Screen::Selection;
         }
         ImGui::SameLine();
         if (ImGui::Button("Keep playing")) s.confirmNewMatch = false;
@@ -794,13 +828,14 @@ void showInspector(AppState& s) {
 
 void showGui(AppState& s) {
     drawSceneOverlay(s);
-    if (!s.startScreen) handleDieClick(s);
+    if (s.screen == AppState::Screen::None) handleDieClick(s);
     if (s.flow.hasMatch()) {
         showScoreboard(s);
-        if (!s.startScreen) showActionPanel(s);
+        if (s.screen == AppState::Screen::None) showActionPanel(s);
         showGameOverPopup(s);
     }
-    showStartScreen(s);
+    showTitleScreen(s);
+    showSelectionScreen(s);
     showSettings(s);
     showInspector(s);
 }
@@ -811,6 +846,9 @@ int main(int, char**) {
     AppState state;
     state.colorOrder = shuffledColors();
     state.pending.dice = diceFromCounts(state); // what the table shows before the first game
+    state.pending.targetScore = 50;
+    state.cosmeticRng = Rng(freshSeed());
+    pickLevel(state, kMinLevel);
 
     HelloImGui::RunnerParams params;
     params.appWindowParams.windowTitle = "dice game";
