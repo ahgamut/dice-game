@@ -1,0 +1,156 @@
+# dice game
+
+A two-player dice game in C++17: you against a bot, with dice that tumble in
+3D. It builds as a native desktop app (GLFW + OpenGL 3.3) and for the web
+(Emscripten + WebGL 2).
+
+## Rules
+
+Each turn there are two dice, red and blue. A coin flip decides who picks
+first: that player takes one die, and the other player gets the remaining
+one. Both dice are rolled, and each player adds their die's value to their
+score. The first player to reach the target score wins. If both reach it on
+the same turn, the higher total wins; equal totals mean play continues.
+
+## Controls
+
+| Action | Mouse | Keys |
+|---|---|---|
+| Start a game (start screen) | Start | Space / Enter |
+| Take a die (when you pick first) | the "Take" buttons, or click a die | 1 / 2 |
+| Roll | Roll | Space / Enter |
+| Next turn | Next turn | Space / Enter |
+| Play again (game over) | Play again | Space / Enter |
+
+The Settings window (button on the scoreboard) chooses the bot and the seed
+for the next game, the roll speed and bot thinking time, the shadow options,
+and has a debug section (gravity, trajectory overlay, GL info).
+
+## How it works
+
+- **The random number generator decides every value; physics is only the
+  animation.** A roll first samples both values and a throw seed. Jolt
+  Physics then pre-simulates the throw. During playback each die's pip layout
+  is rotated by one of the cube's 24 symmetries, so the sampled value is on
+  the face that physically landed up. Dice that come to rest leaning on a
+  wall get a small "magic hop" inside the same simulation.
+- **Everything is reproducible from a seed.** The RNG is xoshiro256\*\*
+  (seeded with splitmix64), with independent streams per turn for the coin
+  flip, the values, the throw and the bot. No `std::` distributions are
+  used, because they differ between standard libraries. Jolt is built with
+  `CROSS_PLATFORM_DETERMINISTIC`, so a throw seed gives bit-identical
+  trajectories natively and in WebAssembly. Multiplayer can build on this
+  later by syncing seeds and picks.
+- **Layers.** Each layer depends only on the ones above it:
+
+  | Layer | Contents | Depends on |
+  |---|---|---|
+  | `core/` | rules (`Match`), RNG, values, distributions, bots | nothing |
+  | `sim/` | Jolt pre-simulation, playback, d6 face relabeling | core, Jolt |
+  | `gfx/` | meshes, camera, pip atlas, light frustum (no GL), plus the OpenGL renderer with shadow mapping | sim, glm |
+  | `app/` | `GameFlow` (the match at screen pace, headless and tested) and the ImGui front end | all of the above, hello_imgui |
+  | `cli/` | `dice_cli`, a headless driver for the rules (and optionally the sim) | core |
+
+  Headers are in `include/dice/<layer>/`, sources in `src/<layer>/`, and
+  tests in `tests/`.
+
+## Getting the source
+
+The dependencies are git submodules in `third_party/` (hello_imgui with
+Dear ImGui, JoltPhysics, glm, glfw):
+
+```
+git clone <repo-url> dice-game
+cd dice-game
+git submodule update --init --recursive
+```
+
+## Building
+
+Every build uses a CMake preset, with its build directory in
+`build/<preset>`:
+
+| Preset | Builds | Needs |
+|---|---|---|
+| `native-release`, `native-debug` | the game, `dice_cli`, all tests | C++17 compiler, GL/X11/Wayland dev packages |
+| `web-release`, `web-debug` | the game for the browser (and the tests for node) | Emscripten |
+| `cli` | core-only `dice_cli` (play/stats) and `core_tests` | C++17 compiler |
+| `sim` | `dice_cli` with the `sim` mode, `core_tests`, `sim_tests`, `app_tests` | C++17 compiler |
+| `web-cli`, `web-sim` | the same as `cli` / `sim`, for node | Emscripten |
+
+### Native
+
+Host packages on Fedora:
+
+```
+sudo dnf install libX11-devel libXrandr-devel libXinerama-devel libXcursor-devel libXi-devel \
+    mesa-libGL-devel wayland-devel libxkbcommon-devel
+```
+
+Then:
+
+```
+cmake --preset native-release
+cmake --build --preset native-release
+build/native-release/dice_game
+```
+
+The native build of Jolt uses AVX2, so it needs a CPU from roughly 2013 or
+later.
+
+### Web
+
+With the Emscripten SDK activated (`source <emsdk>/emsdk_env.sh`, which sets
+`EMSDK`):
+
+```
+cmake --preset web-release
+cmake --build --preset web-release
+python3 -m http.server -d build/web-release 8000
+```
+
+Then open <http://localhost:8000/dice_game.html>. The game needs a browser
+with WebGL 2. On the first build, Emscripten downloads its GLFW port
+(`contrib.glfw3`) into its cache.
+
+The page template is `assets/app_settings/emscripten/shell.emscripten.html`,
+and `assets/app_settings/icon.png` is the favicon and the native window icon.
+The canvas fills the window and renders at the display's pixel density.
+
+## Command line
+
+```
+dice_cli play  [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--interactive]
+dice_cli stats [--seed S] [--target X] [--p0 NAME] [--p1 NAME] [--games N]
+dice_cli sim   [--seed S] [--rolls N] [--verbose]      (in every build with Jolt: not cli/web-cli)
+```
+
+`NAME` is `human` or a registered bot (`greedy`, `random`), and
+`--interactive` makes player 0 human. `play` prints one line per turn,
+`stats` checks the value distributions and win rates over many games, and
+`sim` runs physics rolls and prints a combined trajectory hash. Under
+Emscripten, run them as `node build/web-cli/dice_cli.js ...`.
+
+## Tests
+
+`ctest --test-dir build/<preset>` runs whichever tests the preset builds:
+
+- `core_tests`: RNG golden values, distribution checks, the match state machine and win rules.
+- `sim_tests`: settling, flat landings and no tunneling over many throws, the magic hop, deterministic replay, the d6 symmetries and labels.
+- `app_tests`: whole matches through `GameFlow`. They check that it matches the bare rules engine and that the dice show the scored values, plus pacing, guards and frame-rate independence.
+- `gfx_tests`: meshes, camera fit, pip atlas, light frustum. These build with the GUI presets, or any preset with `-DDICE_BUILD_GFX=ON`.
+
+### Cross-platform determinism
+
+The same seed must give the same results natively and in WebAssembly:
+
+```
+# Game outcomes (core only)
+build/cli/dice_cli stats --seed 7 --games 20000 > native.txt
+node build/web-cli/dice_cli.js stats --seed 7 --games 20000 > web.txt
+cmp native.txt web.txt
+
+# Physics trajectories
+build/sim/dice_cli sim --rolls 3000 | tail -1
+node build/web-sim/dice_cli.js sim --rolls 3000 | tail -1   # same hash
+```

@@ -370,17 +370,19 @@ void showGameOverPopup(AppState& s) {
                 formatScore(m.score(kBotPlayer), m.score(kBotPlayer)).c_str(), m.turn());
     ImGui::TextDisabled("Seed %016llX", static_cast<unsigned long long>(m.config().seed));
     ImGui::Spacing();
-    if (ImGui::Button("Play again", ImVec2(ImGui::GetFontSize() * 8, 0))) {
+    const bool again = !ImGui::GetIO().WantTextInput &&
+                       (ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false));
+    if (ImGui::Button("Play again  [Space]", ImVec2(0, 0)) || again) {
         ImGui::CloseCurrentPopup();
         startMatch(s);
     }
     ImGui::SameLine();
-    if (ImGui::Button("New game...", ImVec2(ImGui::GetFontSize() * 8, 0))) {
+    if (ImGui::Button("New game...", ImVec2(0, 0))) {
         ImGui::CloseCurrentPopup();
         s.startScreen = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Look at the table", ImVec2(ImGui::GetFontSize() * 8, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+    if (ImGui::Button("Look at the table", ImVec2(0, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
         ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
@@ -549,7 +551,7 @@ int main(int, char**) {
     AppState state;
 
     HelloImGui::RunnerParams params;
-    params.appWindowParams.windowTitle = "Dice";
+    params.appWindowParams.windowTitle = "dice game";
     params.appWindowParams.windowGeometry.size = {1280, 800};
     params.imGuiWindowParams.defaultImGuiWindowType = HelloImGui::DefaultImGuiWindowType::NoDefaultWindow;
     params.fpsIdling.enableIdling = false; // the scene animates continuously
