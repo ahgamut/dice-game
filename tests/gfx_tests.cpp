@@ -95,10 +95,15 @@ void testCameraFitsTray() {
 
 void testAtlasLayout() {
     const int cell = 64;
-    const Image img = makeLabelAtlas(cell, {});
+    const Image img = makeLabelAtlas(cell, {}, {"1", "2"});
     CHECK(img.width == kLabelAtlasColumns * cell && img.height == kLabelAtlasRows * cell);
     CHECK(img.pixels.size() == static_cast<std::size_t>(img.width * img.height));
-    CHECK(numberCell(kMaxNumberLabel) < kLabelAtlasColumns * kLabelAtlasRows);
+    CHECK(kLabelAtlasCells >= 6 * 20); // every face of six d20s
+
+    // Texts that read as another number upside down get an underline.
+    for (const char* t : {"6", "9", "16", "91", "66", "68", "86", "106", "18"}) CHECK(needsUnderline(t));
+    for (const char* t : {"1", "8", "11", "88", "69", "96", "10", "0", "2", "7", "-6", "-9", "12", "-14", "137", ""})
+        CHECK(!needsUnderline(t));
     // Without a font the atlas stays blank.
     CHECK(std::all_of(img.pixels.begin(), img.pixels.end(), [](uint8_t p) { return p == 0; }));
 }
@@ -140,10 +145,18 @@ void testNumberAtlas() {
     const std::vector<uint8_t> ttf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(ttf.size() > 10000);
     const int size = 96;
-    const Image img = makeLabelAtlas(size, ttf);
+    // Cell c holds texts[c]: the numbers 0..20, then some custom faces.
+    std::vector<std::string> texts;
+    for (int v = 0; v <= 20; ++v) texts.push_back(std::to_string(v));
+    for (const char* t : {"-14", "137", "-3", "75"}) texts.push_back(t);
+    auto cellOf = [&](const std::string& t) {
+        return static_cast<int>(std::find(texts.begin(), texts.end(), t) - texts.begin());
+    };
+    auto numberCell = [&](int v) { return cellOf(std::to_string(v)); };
+    const Image img = makeLabelAtlas(size, ttf, texts);
     bool drawn = true, centered = true, margins = true;
-    for (int v = 0; v <= kMaxNumberLabel; ++v) {
-        const Ink ink = inkOf(img, numberCell(v), size);
+    for (int c = 0; c < static_cast<int>(texts.size()); ++c) {
+        const Ink ink = inkOf(img, c, size);
         drawn = drawn && ink.total > 0.03 * size * size;
         // The ink's box is centered (its centroid isn't: a 1 is thin).
         centered = centered && std::fabs((ink.left + ink.right) / 2 - 0.5f) < 0.03f && std::fabs(ink.cv - 0.5) < 0.1;
@@ -163,6 +176,15 @@ void testNumberAtlas() {
     // Upright: a 7's bar is at the top.
     CHECK(cellAt(img, numberCell(7), size, 0.5f, 0.75f) > 128 || cellAt(img, numberCell(7), size, 0.45f, 0.77f) > 128);
     CHECK(cellAt(img, numberCell(7), size, 0.62f, 0.25f) < 64);
+    // Three characters shrink to fit the width; a minus sign is drawn.
+    const Ink wide = inkOf(img, cellOf("137"), size), neg = inkOf(img, cellOf("-3"), size), three = inkOf(img, numberCell(3), size);
+    CHECK(wide.right - wide.left < 0.9f && wide.right - wide.left > 0.6f);
+    CHECK(neg.right - neg.left > three.right - three.left + 0.1f);
+    // Cells past the texts stay blank.
+    bool blank = true;
+    for (float u = 0.05f; u < 1; u += 0.1f)
+        for (float v = 0.05f; v < 1; v += 0.1f) blank = blank && cellAt(img, static_cast<int>(texts.size()), size, u, v) == 0;
+    CHECK(blank);
 }
 #endif
 

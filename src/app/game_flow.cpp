@@ -73,6 +73,8 @@ void GameFlow::newMatch(const GameSettings& settings) {
     config.seed = settings.seed;
     config.targetScore = settings.targetScore;
     config.dice = settings.dice;
+    config.level = settings.level;
+    config.loading = settings.loading;
     match_ = std::make_unique<Match>(std::move(config));
     bot_ = std::move(bot);
     // Same derivation as dice_cli, so a seed plays out the same way there.
@@ -109,9 +111,15 @@ void GameFlow::pick(DieIndex die) {
 void GameFlow::roll() {
     if (!canRoll()) throw std::logic_error(std::string("GameFlow::roll in stage ") + stageName(stage_));
     const RollRequest& request = match_->roll();
-    std::vector<int> labels;
-    for (const ValuePtr& v : request.valueOfDie) labels.push_back(labelOf(*v));
+    // The relabeling puts the rolled face on top: face k is painted where
+    // the standard die shows value lo + k, so ask for that standard value.
     const std::vector<ShapeId> diceShapes = shapes();
+    std::vector<int> labels;
+    for (std::size_t d = 0; d < diceShapes.size(); ++d) {
+        const int face = request.faceOfDie[d];
+        const int lo = diceShapes[d] == ShapeId::D10 ? 0 : 1;
+        labels.push_back(face >= 0 ? lo + face : labelOf(*request.valueOfDie[d]));
+    }
     // The dice roll on from where they lie, showing their current labels
     // until each is tumbling fast enough to switch to the new ones unseen.
     std::vector<sim::Pose> start;
@@ -191,6 +199,19 @@ double GameFlow::displayedScore(PlayerIndex p) const {
     const float t = timing.scoreCountSeconds > 0 ? scoreTime_ / timing.scoreCountSeconds : 1;
     if (t >= 1) return match_->score(p);
     return scoreFrom_[p] + (match_->score(p) - scoreFrom_[p]) * smoothstep01(t);
+}
+
+std::vector<std::string> GameFlow::labelTexts(std::size_t die) const {
+    const ShapeId shape = settings_.dice[die].shape;
+    const sim::ShapeGeometry& g = sim::shapeGeometry(shape);
+    const std::vector<ValuePtr>& faces =
+        match_ ? match_->faceValues(static_cast<DieIndex>(die)) : standardFaces(shape).values;
+    std::vector<std::string> texts;
+    for (std::size_t r = 0; r < g.readings.size(); ++r) {
+        const auto face = static_cast<std::size_t>(sim::faceOfReading(g, static_cast<int>(r)));
+        texts.push_back(face < faces.size() ? faces[face]->displayScore().text : std::string());
+    }
+    return texts;
 }
 
 std::vector<GameFlow::RestingDie> GameFlow::landedDice() const {

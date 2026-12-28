@@ -40,6 +40,13 @@ struct ShapeGeometry {
 // (9 on the d10); the d4 shows 1..4 at its corners.
 const ShapeGeometry& shapeGeometry(ShapeId shape);
 
+// The face (index into a die's face list) painted at a reading: face k sits
+// where the standard die shows its k-th value (value lo + k, lo = 0 on the
+// d10, else 1), so custom faces keep the standard layout.
+inline int faceOfReading(const ShapeGeometry& shape, int reading) {
+    return shape.baseLabels[static_cast<std::size_t>(reading)] - (shape.id == ShapeId::D10 ? 0 : 1);
+}
+
 // The reading pointing most nearly straight up for a die with this
 // orientation, and the cosine of its angle to vertical.
 struct TopReading {

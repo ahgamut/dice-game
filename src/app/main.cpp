@@ -70,8 +70,11 @@ struct AppState {
     std::array<std::size_t, kPaletteSize> colorOrder{}; // die i gets kPalette[colorOrder[i]]
     bool randomSeed = true;
 
-    // Shown strength of each die's numbers, easing toward 1 or 0.
+    // Each die's numbers as shown, and their strength, easing toward 1 or
+    // 0. When a die's faces change, its old numbers fade out, then the new
+    // ones fade in.
     std::array<float, kMaxDice> labelStrength{1, 1, 1, 1, 1, 1};
+    std::array<std::vector<std::string>, kMaxDice> shownLabels;
 
     bool startScreen = true; // the start overlay is up
     bool showSettings = false;
@@ -640,9 +643,17 @@ void drawBackground(AppState& s) {
     const float dt = std::min(io.DeltaTime, 0.1f);
     s.flow.update(dt);
     const float ease = 1 - std::exp(-dt / kFadeSeconds);
+    const std::size_t numDice = s.flow.hasMatch() ? static_cast<std::size_t>(s.flow.match().numDice()) : 0;
     for (std::size_t d = 0; d < s.labelStrength.size(); ++d) {
-        const bool visible = !s.flow.hasMatch() || static_cast<int>(d) >= s.flow.match().numDice() ||
-                             s.flow.labelsVisible(static_cast<DieIndex>(d));
+        bool visible = d >= numDice || s.flow.labelsVisible(static_cast<DieIndex>(d));
+        if (d < numDice) {
+            const std::vector<std::string> target = s.flow.labelTexts(d);
+            if (s.shownLabels[d].size() != target.size()) s.shownLabels[d] = target; // a new set of dice
+            if (s.shownLabels[d] != target) {
+                visible = false;
+                if (s.labelStrength[d] < 0.02f) s.shownLabels[d] = target;
+            }
+        }
         s.labelStrength[d] += ((visible ? 1.0f : 0.0f) - s.labelStrength[d]) * ease;
     }
     const int w = static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x);
@@ -653,7 +664,16 @@ void drawBackground(AppState& s) {
     const std::vector<DieSpec>& specs = s.flow.hasMatch() ? s.flow.settings().dice : s.pending.dice;
     for (std::size_t d = 0; d < poses.size() && d < specs.size(); ++d) {
         const DieSpec& die = specs[d];
-        dice.push_back({poses[d], toLinear(die.color), die.shape, s.labelStrength[d]});
+        // Before the first game: the standard faces of the waiting dice.
+        std::vector<std::string> labels;
+        if (s.flow.hasMatch()) {
+            labels = s.shownLabels[d];
+        } else {
+            const sim::ShapeGeometry& g = sim::shapeGeometry(die.shape);
+            for (std::size_t r = 0; r < g.readings.size(); ++r)
+                labels.push_back(std::to_string(g.baseLabels[r]));
+        }
+        dice.push_back({poses[d], toLinear(die.color), die.shape, s.labelStrength[d], std::move(labels)});
     }
     s.scene.render(w, h, dice);
 }

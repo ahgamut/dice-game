@@ -64,7 +64,7 @@ uniform vec3 uEye;
 uniform vec3 uBaseColor;
 uniform vec3 uLabelColor;
 uniform int uUseLabels;
-uniform int uFaceLabel[20]; // atlas cell per label slot
+uniform int uFaceLabel[20]; // atlas cell per label slot (-1: none)
 uniform vec2 uAtlasGrid;     // columns, rows
 uniform sampler2D uAtlas;
 uniform vec3 uLightDir;
@@ -162,8 +162,8 @@ void main() {
     float ink = 0.0;
     if (uMaterial == kFelt) albedo = feltAlbedo(albedo, vWorldPos);
     else if (uMaterial == kWood) albedo = woodAlbedo(albedo, vUV);
-    if (uUseLabels != 0 && vFace >= 0) {
-        int cell = uFaceLabel[vFace];
+    int cell = vFace >= 0 ? uFaceLabel[vFace] : -1;
+    if (uUseLabels != 0 && cell >= 0) {
         int columns = int(uAtlasGrid.x);
         vec2 origin = vec2(float(cell - (cell / columns) * columns), float(cell / columns));
         ink = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / uAtlasGrid).r * uLabelStrength;
@@ -264,27 +264,24 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     glUseProgram(0);
 
     // Numbers come from the game's UI font (bundled by hello_imgui).
-    std::vector<uint8_t> ttf;
     const char* fontPath = "fonts/DroidSans.ttf";
     if (HelloImGui::AssetExists(fontPath)) {
         HelloImGui::AssetFileData font = HelloImGui::LoadAssetFileData(fontPath);
         const auto* bytes = static_cast<const uint8_t*>(font.data);
-        ttf.assign(bytes, bytes + font.dataSize);
+        ttf_.assign(bytes, bytes + font.dataSize);
         HelloImGui::FreeAssetFileData(&font);
     } else {
         error += "Label font fonts/DroidSans.ttf not found: dice show no numbers. ";
     }
-    atlas_ = uploadR8Texture(makeLabelAtlas(kAtlasCellSize, ttf));
+    // Start with the standard dice's numbers; render() adds others as needed.
+    std::vector<DieDrawable> standard(1);
+    for (int v = 0; v <= 20; ++v) standard[0].labels.push_back(std::to_string(v));
+    ensureLabels(standard);
     dieEdge_ = config.dieEdge;
     for (std::size_t i = 0; i < kAllShapes.size(); ++i) {
         const ShapeId shape = kAllShapes[i];
-        const sim::ShapeGeometry& g = sim::shapeGeometry(shape);
         dieMeshes_[i].upload(dieMesh(shape, config.dieEdge, config.dieCornerRadius));
-        // Mesh slot s shows the shape's base label s; the label rotation in
-        // each die's pose decides which of them ends up on top.
-        labelCells_[i].clear();
-        for (int label : g.baseLabels) labelCells_[i].push_back(numberCell(label));
-        occluderRadius_[i] = kOccluderPerInradius * g.inradius * config.dieEdge;
+        occluderRadius_[i] = kOccluderPerInradius * sim::shapeGeometry(shape).inradius * config.dieEdge;
     }
 
     const float w = config.trayHalfWidth, d = config.trayHalfDepth, t = kWallThickness;
@@ -357,6 +354,24 @@ void SceneRenderer::drawObject(const Object& o) {
     o.mesh->draw();
 }
 
+void SceneRenderer::ensureLabels(const std::vector<DieDrawable>& dice) {
+    bool missing = !atlas_;
+    for (const DieDrawable& die : dice)
+        for (const std::string& t : die.labels) missing = missing || (!t.empty() && !atlasCells_.count(t));
+    if (!missing) return;
+    // Rebuild from the texts in use now (at most 6 dice x 20 faces fit).
+    atlasCells_.clear();
+    std::vector<std::string> texts;
+    for (const DieDrawable& die : dice)
+        for (const std::string& t : die.labels)
+            if (!t.empty() && !atlasCells_.count(t) && static_cast<int>(texts.size()) < kLabelAtlasCells) {
+                atlasCells_[t] = static_cast<int>(texts.size());
+                texts.push_back(t);
+            }
+    if (atlas_) glDeleteTextures(1, &atlas_);
+    atlas_ = uploadR8Texture(makeLabelAtlas(kAtlasCellSize, ttf_, texts));
+}
+
 std::size_t SceneRenderer::shapeIndex(ShapeId shape) {
     for (std::size_t i = 0; i < kAllShapes.size(); ++i)
         if (kAllShapes[i] == shape) return i;
@@ -386,6 +401,7 @@ void SceneRenderer::renderShadowPass(const std::vector<glm::mat4>& dieModels, co
 
 void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>& dice) {
     if (!program_ || width <= 0 || height <= 0) return;
+    ensureLabels(dice);
     camera_ = fitTrayCamera(tray_, static_cast<float>(width) / static_cast<float>(height));
 
     std::vector<glm::mat4> dieModels;
@@ -457,7 +473,12 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
         if (i < kMaxOccluders) others[i].w = 0;
         glUniform4fv(u_.occluders, kMaxOccluders, glm::value_ptr(others[0]));
         const std::size_t shape = shapeIndex(dice[i].shape);
-        glUniform1iv(u_.faceLabel, static_cast<GLsizei>(labelCells_[shape].size()), labelCells_[shape].data());
+        GLint cells[20];
+        for (std::size_t slot = 0; slot < 20; ++slot) {
+            const auto it = slot < dice[i].labels.size() ? atlasCells_.find(dice[i].labels[slot]) : atlasCells_.end();
+            cells[slot] = it == atlasCells_.end() ? -1 : it->second;
+        }
+        glUniform1iv(u_.faceLabel, 20, cells);
         glUniform1f(u_.labelStrength, dice[i].labelStrength);
         drawObject({&dieMeshes_[shape], dieModels[i], dice[i].color, kPlastic, 0.55f, 80});
     }

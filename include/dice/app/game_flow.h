@@ -26,6 +26,8 @@ struct GameSettings {
     double targetScore = 30.0;
     std::string bot = "greedy";
     std::vector<DieSpec> dice{standardD6("Red", {0.80f, 0.12f, 0.10f}), standardD6("Blue", {0.15f, 0.30f, 0.85f})};
+    int level = 1;        // see core/levels.h
+    double loading = 1.0; // hidden weights' concentration (levels 2+)
 };
 
 // Pacing of everything that isn't physics. All in wall-clock seconds.
@@ -94,6 +96,10 @@ public:
     // Pose of each die's mesh right now (labels already applied). Valid
     // before the first match too: the dice wait at waitingPoses().
     std::vector<sim::Pose> dicePoses() const;
+    // The text on each of a die's label slots (its shape's readings) this
+    // turn: its face values in the standard layout. Before a match, the
+    // standard faces.
+    std::vector<std::string> labelTexts(std::size_t die) const;
 
     // The current turn's roll; empty until the first roll of the match.
     const sim::RollPlayback& playback() const { return playback_; }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,8 @@ struct DieDrawable {
     sim::Pose pose;   // visual pose (physical orientation * label rotation)
     glm::vec3 color;  // body color, linear RGB
     ShapeId shape = ShapeId::D6;
-    float labelStrength = 1.0f; // 0 hides the die's numbers
+    float labelStrength = 1.0f;      // 0 hides the die's numbers
+    std::vector<std::string> labels; // text per label slot (the shape's readings); empty: none
 };
 
 // Runtime toggles, mainly for comparing the effects by eye.
@@ -76,9 +78,14 @@ private:
     GLuint program_ = 0, depthProgram_ = 0;
     GLuint atlas_ = 0;
     ShadowMap shadowMap_;
+    // Makes sure every label text of the dice has an atlas cell, rebuilding
+    // the atlas from just the texts in use when one is missing.
+    void ensureLabels(const std::vector<DieDrawable>& dice);
+
     std::array<GlMesh, kAllShapes.size()> dieMeshes_;
-    std::array<std::vector<GLint>, kAllShapes.size()> labelCells_; // atlas cell per label slot
     std::array<float, kAllShapes.size()> occluderRadius_{};
+    std::vector<uint8_t> ttf_;                // label font
+    std::map<std::string, int> atlasCells_;   // text -> atlas cell
     GlMesh tableMesh_, floorMesh_, sideWallMesh_, endWallMesh_;
     std::vector<Object> trayObjects_;
     std::vector<const Object*> shadowCasters_; // tray objects drawn into the shadow map

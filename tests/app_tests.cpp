@@ -43,13 +43,11 @@ bool nearPose(const sim::Pose& a, const sim::Pose& b, float eps = 1e-3f) {
            std::fabs(dot) > 1 - eps;
 }
 
-// Value on the mesh's reading that points up.
-int shownValue(ShapeId shape, const sim::Pose& pose) {
-    const sim::ShapeGeometry& g = sim::shapeGeometry(shape);
-    return g.baseLabels[static_cast<std::size_t>(sim::topReading(g, pose.orientation).reading)];
+// Text on the mesh's reading that points up.
+std::string shownText(const GameFlow& f, std::size_t die, const sim::Pose& pose) {
+    const sim::ShapeGeometry& g = sim::shapeGeometry(f.settings().dice[die].shape);
+    return f.labelTexts(die)[static_cast<std::size_t>(sim::topReading(g, pose.orientation).reading)];
 }
-
-int valueOf(const ValuePtr& v) { return static_cast<int>(dynamic_cast<const IntValue&>(*v).get()); }
 
 // Ticks until the flow waits for input (or the match ends). Returns false if
 // it never does.
@@ -96,8 +94,8 @@ void playAndReplay(const GameSettings& base, const std::vector<uint64_t>& seeds,
                 const std::vector<sim::Pose> poses = f.dicePoses();
                 CHECK(poses.size() == s.dice.size());
                 for (std::size_t d = 0; d < poses.size(); ++d)
-                    valuesShown = valuesShown && shownValue(s.dice[d].shape, poses[d]) ==
-                                                     valueOf(f.match().currentRoll().valueOfDie[d]);
+                    valuesShown = valuesShown && shownText(f, d, poses[d]) ==
+                                                     f.match().currentRoll().valueOfDie[d]->displayScore().text;
                 if (f.canNextTurn()) f.nextTurn();
                 else finished = true;
             }
@@ -111,6 +109,8 @@ void playAndReplay(const GameSettings& base, const std::vector<uint64_t>& seeds,
         c.seed = seed;
         c.targetScore = s.targetScore;
         c.dice = s.dice;
+        c.level = s.level;
+        c.loading = s.loading;
         Match m(c);
         GreedyMeanBot bot;
         Rng botRng(deriveSeed(seed, stream::kBot, static_cast<uint64_t>(kBotPlayer)));
@@ -198,6 +198,36 @@ void testFourDiceMatch() {
     if (f.canNextTurn()) {
         f.nextTurn();
         CHECK(inPlay() == 4); // everything is free again
+    }
+}
+
+// Levels 2-4: custom face values and hidden weights. The die shows the
+// rolled face's value on top, the match replays on the bare rules engine,
+// and the label texts are the faces in effect.
+void testLevelsThroughFlow() {
+    for (int level = 2; level <= kMaxLevel; ++level) {
+        GameSettings s;
+        s.targetScore = 60;
+        s.level = level;
+        s.loading = 0.5;
+        s.dice = {standardDie(ShapeId::D20, "A", {}), standardDie(ShapeId::D4, "B", {}),
+                  standardDie(ShapeId::D10, "C", {}), standardDie(ShapeId::D6, "D", {})};
+        bool second = false;
+        playAndReplay(s, {31, 32}, second);
+        GameFlow f;
+        s.seed = 31;
+        f.newMatch(s);
+        bool textsMatchFaces = true;
+        for (std::size_t d = 0; d < s.dice.size(); ++d) {
+            const sim::ShapeGeometry& g = sim::shapeGeometry(s.dice[d].shape);
+            const std::vector<std::string> texts = f.labelTexts(d);
+            textsMatchFaces = textsMatchFaces && texts.size() == g.readings.size();
+            for (std::size_t r = 0; r < texts.size(); ++r) {
+                const auto face = static_cast<std::size_t>(sim::faceOfReading(g, static_cast<int>(r)));
+                textsMatchFaces = textsMatchFaces && texts[r] == f.match().faceValues(static_cast<DieIndex>(d))[face]->displayScore().text;
+            }
+        }
+        CHECK(textsMatchFaces);
     }
 }
 
@@ -392,6 +422,7 @@ int main() {
         {"full match matches rules", testFullMatchMatchesRules},
         {"four dice match", testFourDiceMatch},
         {"six shapes match", testSixShapesMatch},
+        {"levels through the flow", testLevelsThroughFlow},
         {"bot thinking and guards", testBotThinkingAndGuards},
         {"roll pacing and scores", testRollPacingAndScores},
         {"deterministic", testDeterministic},

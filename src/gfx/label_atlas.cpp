@@ -38,12 +38,12 @@ struct CellWriter {
     }
 };
 
-// The number centered in its cell, as large as fits; 6 and 9 get an
-// underline so they can't be confused upside down.
-void drawNumber(Image& img, const stbtt_fontinfo& font, int value, int size) {
-    CellWriter out{img, numberCell(value), size};
-    const std::string text = std::to_string(value);
-    const bool underline = value == 6 || value == 9;
+// The text centered in its cell, as large as fits; texts that read as
+// another number upside down get an underline.
+void drawLabel(Image& img, const stbtt_fontinfo& font, int cell, const std::string& text, int size) {
+    if (text.empty()) return;
+    CellWriter out{img, cell, size};
+    const bool underline = needsUnderline(text);
 
     // Size so the digits are 60% of the cell tall, then shrink if wide.
     int x0, y0, x1, y1;
@@ -110,7 +110,22 @@ void drawNumber(Image& img, const stbtt_fontinfo& font, int value, int size) {
 
 } // namespace
 
-Image makeLabelAtlas(int cellSize, const std::vector<uint8_t>& ttf) {
+bool needsUnderline(const std::string& text) {
+    if (text.empty()) return false;
+    // Rotated half a turn: the order reverses and 6/9 swap.
+    std::string turned;
+    for (auto it = text.rbegin(); it != text.rend(); ++it) {
+        switch (*it) {
+        case '0': case '1': case '8': turned += *it; break;
+        case '6': turned += '9'; break;
+        case '9': turned += '6'; break;
+        default: return false; // anything else (a minus, 2, 3, ...) only reads one way
+        }
+    }
+    return turned != text && !(turned.size() > 1 && turned[0] == '0');
+}
+
+Image makeLabelAtlas(int cellSize, const std::vector<uint8_t>& ttf, const std::vector<std::string>& texts) {
     Image img;
     img.width = cellSize * kLabelAtlasColumns;
     img.height = cellSize * kLabelAtlasRows;
@@ -118,7 +133,8 @@ Image makeLabelAtlas(int cellSize, const std::vector<uint8_t>& ttf) {
 
     stbtt_fontinfo font;
     if (!ttf.empty() && stbtt_InitFont(&font, ttf.data(), stbtt_GetFontOffsetForIndex(ttf.data(), 0)))
-        for (int value = 0; value <= kMaxNumberLabel; ++value) drawNumber(img, font, value, cellSize);
+        for (std::size_t i = 0; i < texts.size() && i < static_cast<std::size_t>(kLabelAtlasCells); ++i)
+            drawLabel(img, font, static_cast<int>(i), texts[i], cellSize);
     return img;
 }
 
