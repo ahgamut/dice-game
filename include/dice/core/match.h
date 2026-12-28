@@ -8,6 +8,7 @@
 
 #include "dice/core/die.h"
 #include "dice/core/levels.h"
+#include "dice/core/presets.h"
 #include "dice/core/rng.h"
 #include "dice/core/value.h"
 
@@ -50,9 +51,14 @@ struct MatchConfig {
 struct RollRequest {
     int turn = 0;
     uint64_t throwSeed = 0;
-    std::vector<ValuePtr> valueOfDie;
+    std::vector<ValuePtr> valueOfDie; // what each die scores (after level 5's presets)
     std::vector<int> faceOfDie; // index into the die's faces this turn (-1: not one of its listed faces)
     std::array<DieIndex, kNumPlayers> dieOfPlayer{};
+    // As the dice settled, before level 5's presets acted (on other levels
+    // the same as the final values and faces).
+    std::vector<ValuePtr> settledValueOfDie;
+    std::vector<std::vector<ValuePtr>> settledFacesOfDie;
+    std::vector<Preset> presetOfDie; // hidden: the presets that acted (tests and dev tools only)
 };
 
 struct TurnRecord {
@@ -117,6 +123,9 @@ public:
     // the first turn's before any roll). For tests and dev tools
     // only: nothing a player (or bot) sees may depend on them.
     const std::vector<double>& hiddenWeights(DieIndex d) const { return faces_[static_cast<std::size_t>(d)].weights; }
+    // Level 5: the preset each die carries into the next roll (hidden, like
+    // the weights).
+    Preset hiddenPreset(DieIndex d) const { return presets_[static_cast<std::size_t>(d)]; }
     const DieSpec& die(DieIndex d) const { return config_.dice[static_cast<std::size_t>(d)]; }
 
     // 1-based; counts the turn in progress.
@@ -143,11 +152,14 @@ public:
 
 private:
     void require(Phase expected, const char* action) const;
+    void applyPresets5();
 
     MatchConfig config_;
     std::unique_ptr<TurnStartPolicy> turnStart_;
     std::unique_ptr<LevelSchedule> schedule_; // levels >= 2
     std::vector<DieFaces> faces_;             // this turn
+    std::vector<Preset> presets_;             // level 5
+    bool presetsStarted_ = false;
 
     Phase phase_ = Phase::TurnStart;
     int turn_ = 1;

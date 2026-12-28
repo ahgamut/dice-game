@@ -46,6 +46,7 @@ add_library(dice_core STATIC
   src/core/distribution.cpp
   src/core/levels.cpp
   src/core/match.cpp
+  src/core/presets.cpp
   src/core/rng.cpp
   src/core/value.cpp
   src/core/variates.cpp

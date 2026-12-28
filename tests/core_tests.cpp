@@ -19,6 +19,7 @@
 #include "dice/core/distribution.h"
 #include "dice/core/levels.h"
 #include "dice/core/match.h"
+#include "dice/core/presets.h"
 #include "dice/core/rng.h"
 #include "dice/core/value.h"
 #include "dice/core/variates.h"
@@ -899,6 +900,168 @@ void testFacesChangeInTheRoll() {
     CHECK(changesSeen > 3);
 }
 
+// --- level 5 -------------------------------------------------------------------------
+
+SettledDie settledDie(std::vector<int64_t> faces, int top, bool picked, Preset preset) {
+    SettledDie d;
+    d.faces = std::move(faces);
+    d.topFace = top;
+    d.picked = picked;
+    d.preset = preset;
+    return d;
+}
+
+std::vector<std::vector<int64_t>> applyOnce(const std::vector<SettledDie>& dice, uint64_t seed = 1) {
+    std::vector<Rng> rngs;
+    for (std::size_t i = 0; i < dice.size(); ++i) rngs.emplace_back(seed + i);
+    return applyPresets(dice, rngs);
+}
+
+void testPresetEffects() {
+    const std::vector<int64_t> d6{1, 2, 3, 4, 5, 6};
+    // Others settle at 2 (face 1 of a d6) and 9 / 4 (custom dice).
+    auto board = [&](Preset p, bool picked) {
+        return std::vector<SettledDie>{settledDie(d6, 2, picked, p), settledDie(d6, 1, true, Preset::None),
+                                       settledDie({9, 9, 4}, 0, false, Preset::None),
+                                       settledDie({7, 4, 1}, 1, false, Preset::None)};
+    };
+    // Others: 2, 9, 4 -> min 2, max 9, mean 5.
+    CHECK(applyOnce(board(Preset::PickedMin, true))[0][2] == 2);
+    CHECK(applyOnce(board(Preset::PickedMax, true))[0][2] == 9);
+    CHECK(applyOnce(board(Preset::PickedMean, true))[0][2] == 5);
+    CHECK(applyOnce(board(Preset::PickedMax, false))[0] == d6); // only when picked
+    CHECK(applyOnce(board(Preset::UnpickedMin, false))[0][2] == 2);
+    CHECK(applyOnce(board(Preset::UnpickedMax, false))[0][2] == 9);
+    CHECK(applyOnce(board(Preset::UnpickedMean, false))[0][2] == 5);
+    CHECK(applyOnce(board(Preset::UnpickedMean, true))[0] == d6); // only when not picked
+    // Concentrate: top 3 + 3.5 -> 7 (6.5 rounds up); others - 3.5/6, rounded.
+    CHECK(applyOnce(board(Preset::Concentrate, true))[0] == std::vector<int64_t>({0, 1, 7, 3, 4, 5}));
+    CHECK(applyOnce(board(Preset::Concentrate, false))[0] == d6);
+    CHECK(applyOnce(board(Preset::Average, true))[0] == std::vector<int64_t>(6, 4)); // 3.5 rounds up
+    CHECK(applyOnce(board(Preset::Average, false))[0] == d6);
+    // Other dice keep their faces.
+    CHECK(applyOnce(board(Preset::PickedMax, true))[2] == std::vector<int64_t>({9, 9, 4}));
+
+    // Presets act on settled values: two dice taking each other's max don't chain.
+    const auto pair = applyOnce({settledDie({3, 3}, 0, true, Preset::PickedMax), settledDie({8, 8}, 0, true, Preset::PickedMax)});
+    CHECK(pair[0][0] == 8 && pair[1][0] == 3);
+
+    // Hot, cold and jackpot act with 0.2 if picked, 0.6 if not.
+    for (bool picked : {true, false}) {
+        int hot = 0, cold = 0, jackpot = 0;
+        bool shapes = true;
+        const int trials = 20000;
+        for (int k = 0; k < trials; ++k) {
+            const uint64_t seed = 1000 + static_cast<uint64_t>(k) * 7;
+            const auto h = applyOnce({settledDie({-3, 5, 2}, 0, picked, Preset::Hot)}, seed)[0];
+            const auto c = applyOnce({settledDie({-3, 5, 2}, 0, picked, Preset::Cold)}, seed)[0];
+            const auto j = applyOnce({settledDie({-3, 5, 2}, 0, picked, Preset::Jackpot)}, seed)[0];
+            hot += h[0] != -3;
+            cold += c[0] != -3;
+            jackpot += j[0] != -3;
+            shapes = shapes && (h[0] == -3 || h[0] == -6) && (c[0] == -3 || c[0] == -2) && (j[0] == -3 || j[0] == 15) &&
+                     h[1] == 5 && c[2] == 2;
+        }
+        const double want = picked ? kActPicked : kActUnpicked;
+        CHECK(shapes);
+        CHECK(std::fabs(hot / double(trials) - want) < 0.015 && std::fabs(cold / double(trials) - want) < 0.015 &&
+              std::fabs(jackpot / double(trials) - want) < 0.015);
+    }
+
+    // Constant: every face one value from the die's distribution, picked or not.
+    for (bool picked : {true, false}) {
+        SettledDie d = settledDie(d6, 4, picked, Preset::Constant);
+        bool constant = true;
+        for (uint64_t seed = 1; seed <= 200; ++seed) {
+            const auto f = applyOnce({d}, seed)[0];
+            constant = constant && std::all_of(f.begin(), f.end(), [&](int64_t v) { return v == f[0]; }) && f[0] >= 1 && f[0] <= 6;
+        }
+        CHECK(constant);
+    }
+}
+
+void testLevel5Schedule() {
+    for (uint64_t seed = 1; seed <= 20; ++seed) {
+        LevelSchedule s(5, seed, kLevelShapes, 1.0);
+        const int t0 = firstChange(s, 0, 40);
+        CHECK(t0 >= 2 && t0 <= 5);
+        if (t0 < 2 || t0 > 5) continue;
+        bool everyTurn = true, weightsSchedule = true, standardBefore = true;
+        for (std::size_t d = 0; d < kLevelShapes.size(); ++d) {
+            standardBefore = standardBefore && sameFaces(s.turn(t0 - 1)[d], standardFaces(kLevelShapes[d]));
+            int lastWeights = t0;
+            for (int t = t0; t <= 40; ++t) {
+                const DieFaces& f = s.turn(t)[d];
+                everyTurn = everyTurn && f.family >= 0 && !f.uniform;
+                if (t > t0 && f.weights != s.turn(t - 1)[d].weights) {
+                    weightsSchedule = weightsSchedule && t - lastWeights >= 2 && t - lastWeights <= 5;
+                    lastWeights = t;
+                }
+            }
+            // Values differ from turn to turn (almost always: compare across the run).
+            int differ = 0;
+            for (int t = t0 + 1; t <= 40; ++t) differ += numbersOf(s.turn(t)[d].values) != numbersOf(s.turn(t - 1)[d].values);
+            everyTurn = everyTurn && differ >= (40 - t0) * 8 / 10;
+        }
+        CHECK(standardBefore);
+        CHECK(everyTurn);
+        CHECK(weightsSchedule);
+    }
+}
+
+void testLevel5Match() {
+    MatchConfig c;
+    c.targetScore = 1e9;
+    c.level = 5;
+    c.loading = 0.7;
+    c.dice = {standardDie(ShapeId::D6, "a", {}), standardDie(ShapeId::D8, "b", {}), standardDie(ShapeId::D20, "c", {})};
+    bool consistent = true, noneBeforeSwitch = true;
+    int pickedChances = 0, pickedChanges = 0, unpickedChances = 0, unpickedChanges = 0, acted = 0;
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (uint64_t seed = 1; seed <= 40; ++seed) {
+        c.seed = seed;
+        Match m(c, std::make_unique<FixedFirstPicker>(0));
+        bool started = false;
+        for (int turn = 1; turn <= 50; ++turn) {
+            m.startTurn();
+            m.pick(0, static_cast<DieIndex>(turn % 3));
+            m.pick(1, static_cast<DieIndex>((turn + 1) % 3));
+            std::vector<Preset> before;
+            for (DieIndex d = 0; d < 3; ++d) before.push_back(m.hiddenPreset(d));
+            const RollRequest& r = m.roll();
+            for (DieIndex d = 0; d < 3; ++d) {
+                const auto i = static_cast<std::size_t>(d);
+                const int top = r.faceOfDie[i];
+                // Scores come from the faces after the preset; settled from before.
+                consistent = consistent && r.valueOfDie[i]->numberize() == m.faceValues(d)[static_cast<std::size_t>(top)]->numberize() &&
+                             r.settledValueOfDie[i]->numberize() == r.settledFacesOfDie[i][static_cast<std::size_t>(top)]->numberize();
+                if (r.presetOfDie[i] == Preset::None)
+                    consistent = consistent && numbersOf(m.faceValues(d)) == numbersOf(r.settledFacesOfDie[i]);
+                acted += numbersOf(m.faceValues(d)) != numbersOf(r.settledFacesOfDie[i]);
+                const bool picked = d == m.dieOf(0) || d == m.dieOf(1);
+                if (r.presetOfDie[i] != Preset::None) started = true;
+                if (started && turn > 1) {
+                    (picked ? pickedChances : unpickedChances) += 1;
+                    (picked ? pickedChanges : unpickedChanges) += m.hiddenPreset(d) != r.presetOfDie[i];
+                }
+                h = (h ^ bitsOf(r.valueOfDie[i]->numberize())) * 0x100000001b3ull;
+                h = (h ^ static_cast<uint64_t>(r.presetOfDie[i])) * 0x100000001b3ull;
+            }
+            if (!started) noneBeforeSwitch = noneBeforeSwitch && before[0] == Preset::None;
+            m.reveal();
+            m.nextTurn();
+        }
+    }
+    CHECK(consistent);
+    CHECK(noneBeforeSwitch);
+    CHECK(acted > 500);
+    // Redraws land on a different preset 12 times in 13.
+    CHECK(std::fabs(pickedChanges / double(pickedChances) - kRedrawPicked * 12 / 13) < 0.04);
+    CHECK(std::fabs(unpickedChanges / double(unpickedChances) - kRedrawUnpicked * 12 / 13) < 0.04);
+    std::printf("  level 5 fingerprint %016llx\n", static_cast<unsigned long long>(h));
+    CHECK(h == 0x48626191eb895586ull);
+}
+
 // Loading: small concentrations load the dice harder (the top face's weight).
 void testLoading() {
     auto topWeight = [](double loading) {
@@ -1095,6 +1258,9 @@ int main() {
         {"schedule determinism", testScheduleDeterminism},
         {"loading", testLoading},
         {"faces change in the roll", testFacesChangeInTheRoll},
+        {"preset effects", testPresetEffects},
+        {"level 5 schedule", testLevel5Schedule},
+        {"level 5 match", testLevel5Match},
         {"match levels", testMatchLevels},
         {"running-mean bot", testRunningMeanBot},
     };

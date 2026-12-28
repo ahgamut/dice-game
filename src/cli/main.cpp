@@ -255,6 +255,17 @@ int cmdPlay(const Options& o) {
     };
     runMatch(m, seats, [](const Match&) {}, [&](const Match& mm) {
         printFaces(mm);
+        // Level 5: presets that changed a die after it settled.
+        const RollRequest& roll = mm.currentRoll();
+        for (DieIndex d = 0; d < mm.numDice(); ++d) {
+            const auto i = static_cast<std::size_t>(d);
+            if (roll.presetOfDie.empty() || roll.presetOfDie[i] == Preset::None) continue;
+            const std::string before = roll.settledValueOfDie[i]->displayScore().text;
+            const std::string after = roll.valueOfDie[i]->displayScore().text;
+            std::printf("  turn %3d %-5s preset %-13s %s%s%s\n", mm.turn(), mm.die(d).name.c_str(),
+                        presetName(roll.presetOfDie[i]), before.c_str(), before == after ? "" : " -> ",
+                        before == after ? "" : after.c_str());
+        }
         const TurnRecord& r = mm.history().back();
         const PlayerIndex f = r.firstPicker;
         auto value = [&](DieIndex d) { return r.valueOfDie[static_cast<std::size_t>(d)]->displayScore().text; };

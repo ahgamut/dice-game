@@ -52,6 +52,7 @@ Match::Match(MatchConfig config, std::unique_ptr<TurnStartPolicy> turnStart)
         schedule_ = std::make_unique<LevelSchedule>(config_.level, config_.seed, std::move(shapes), config_.loading);
         faces_ = schedule_->turn(1);
     }
+    presets_.assign(config_.dice.size(), Preset::None);
 }
 
 double Match::visibleMean(DieIndex d) const {
@@ -138,9 +139,61 @@ const RollRequest& Match::roll() {
         roll_.valueOfDie.push_back(f.values[face]);
         roll_.faceOfDie.push_back(static_cast<int>(face));
     }
+    roll_.settledValueOfDie = roll_.valueOfDie;
+    roll_.settledFacesOfDie.clear();
+    for (const DieFaces& f : faces_) roll_.settledFacesOfDie.push_back(f.values);
+    roll_.presetOfDie.assign(config_.dice.size(), Preset::None);
+    if (config_.level == 5) applyPresets5();
     roll_.dieOfPlayer = dieOfPlayer_;
     phase_ = Phase::Rolling;
     return roll_;
+}
+
+// Level 5: once the dice have sampled faces (the switch turn), every die
+// carries a hidden preset. It acts on the settled dice, changing their faces
+// (and so what they score); then each die may draw a new preset, likelier
+// if it was picked.
+void Match::applyPresets5() {
+    constexpr uint64_t kPresetDraw = 0x7072657365740000ull;   // "preset"
+    constexpr uint64_t kPresetEffect = 0x6566666563740000ull; // "effect"
+    const std::size_t n = config_.dice.size();
+    const auto index = [&](std::size_t d, int turn) { return static_cast<uint64_t>(d) * 65536 + static_cast<uint64_t>(turn); };
+    bool sampled = false;
+    for (const DieFaces& f : faces_) sampled = sampled || f.family >= 0;
+    if (!sampled) return; // still the standard dice before the switch
+    if (!presetsStarted_) {
+        presetsStarted_ = true;
+        for (std::size_t d = 0; d < n; ++d) {
+            Rng rng(deriveSeed(config_.seed, kPresetDraw, index(d, 0)));
+            presets_[d] = static_cast<Preset>(rng.below(kPresetCount));
+        }
+    }
+
+    std::vector<SettledDie> settled;
+    std::vector<Rng> rngs;
+    for (std::size_t d = 0; d < n; ++d) {
+        SettledDie s;
+        s.shape = config_.dice[d].shape;
+        for (const ValuePtr& v : faces_[d].values) s.faces.push_back(static_cast<int64_t>(v->numberize()));
+        s.topFace = roll_.faceOfDie[d];
+        s.picked = static_cast<DieIndex>(d) == dieOfPlayer_[0] || static_cast<DieIndex>(d) == dieOfPlayer_[1];
+        s.preset = presets_[d];
+        s.family = faces_[d].family;
+        settled.push_back(std::move(s));
+        rngs.emplace_back(deriveSeed(config_.seed, kPresetEffect, index(d, turn_)));
+    }
+    const std::vector<std::vector<int64_t>> after = applyPresets(settled, rngs);
+    for (std::size_t d = 0; d < n; ++d) {
+        roll_.presetOfDie[d] = presets_[d];
+        faces_[d].values.clear();
+        for (int64_t v : after[d]) faces_[d].values.push_back(std::make_shared<IntValue>(v));
+        roll_.valueOfDie[d] = faces_[d].values[static_cast<std::size_t>(roll_.faceOfDie[d])];
+        // The preset for the next roll.
+        Rng rng(deriveSeed(config_.seed, kPresetDraw, index(d, turn_)));
+        const double u = rng.uniform01();
+        if (u < (settled[d].picked ? kRedrawPicked : kRedrawUnpicked))
+            presets_[d] = static_cast<Preset>(rng.below(kPresetCount));
+    }
 }
 
 void Match::reveal() {

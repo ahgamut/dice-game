@@ -14,6 +14,7 @@ namespace {
 
 constexpr uint64_t kLevelStream = 0x6c6576656c730000ull;    // "levels"
 constexpr uint64_t kIntervalStream = 0x696e74766c000000ull; // "intvl"
+constexpr uint64_t kTurnFacesStream = 0x7466616365730000ull; // "tfaces": level 5's per-turn values
 
 // Seeds for the draws of one die's change, independent of everything else.
 uint64_t changeIndex(std::size_t die, int change) { return 1 + static_cast<uint64_t>(die) * 65536 + static_cast<uint64_t>(change); }
@@ -50,6 +51,15 @@ const char* faceFamilyName(FaceFamily family) {
     case FaceFamily::NearStandard: return "near-standard";
     }
     return "?";
+}
+
+int64_t sampleFaceValue(Rng& rng, ShapeId shape, int family) {
+    if (family < 0) {
+        const int lo = shape == ShapeId::D10 ? 0 : 1;
+        return lo + static_cast<int64_t>(rng.below(static_cast<uint64_t>(faceCount(shape))));
+    }
+    const std::vector<int64_t> faces = sampleFaceValues(rng, shape, static_cast<FaceFamily>(family));
+    return faces[static_cast<std::size_t>(rng.below(faces.size()))];
 }
 
 std::vector<int64_t> sampleFaceValues(Rng& rng, ShapeId shape, FaceFamily family) {
@@ -142,6 +152,7 @@ DieFaces LevelSchedule::sampleChange(std::size_t die, int change, bool sampleVal
     if (sampleValues) {
         const auto family = static_cast<FaceFamily>(rng.below(kFaceFamilyCount));
         f.values = toValues(sampleFaceValues(rng, shape, family));
+        f.family = static_cast<int>(family);
     } else {
         f.values = standardFaces(shape).values;
     }
@@ -162,6 +173,30 @@ void LevelSchedule::extendTo(int turn) {
                 // Loaded from the start; standard values until the switch turn.
                 DieFaces f = weighted_[d];
                 if (t < switchTurn_) f.values = standardFaces(shapes_[d]).values;
+                dice.push_back(f);
+            } else if (level_ == 5) {
+                // Level 5: fair standard dice until the shared switch turn;
+                // from then on new values every turn (their own stream), and
+                // weights on level 4's per-die schedule.
+                if (t == 1) {
+                    nextChange_.push_back(switchTurn_);
+                    changes_.push_back(-1);
+                    weighted_.push_back(standardFaces(shapes_[d]));
+                }
+                if (t == nextChange_[d]) {
+                    const int change = ++changes_[d];
+                    weighted_[d].weights = sampleChange(d, change, false).weights;
+                    weighted_[d].uniform = false;
+                    Rng interval(deriveSeed(seed_, kIntervalStream, changeIndex(d, change)));
+                    nextChange_[d] = t + static_cast<int>(interval.range(2, 5));
+                }
+                DieFaces f = weighted_[d];
+                if (t >= switchTurn_) {
+                    Rng rng(deriveSeed(seed_, kTurnFacesStream, changeIndex(d, t)));
+                    const auto family = static_cast<FaceFamily>(rng.below(kFaceFamilyCount));
+                    f.values = toValues(sampleFaceValues(rng, shapes_[d], family));
+                    f.family = static_cast<int>(family);
+                }
                 dice.push_back(f);
             } else {
                 // Level 4: fair standard dice until the shared switch turn,

@@ -15,7 +15,7 @@ namespace dice {
 // that change during a game. How each level works must never be shown to
 // players (see .claude/LEVELS.md for the design).
 constexpr int kMinLevel = 1;
-constexpr int kMaxLevel = 4;
+constexpr int kMaxLevel = 5;
 
 // A die's faces in effect on some turn: the value on each face (visible on
 // the die) and the probability of each face coming up (hidden).
@@ -23,6 +23,7 @@ struct DieFaces {
     std::vector<ValuePtr> values;
     std::vector<double> weights; // sums to 1
     bool uniform = true;         // all weights equal (sampled like level 1)
+    int family = -1;             // the FaceFamily the values came from (-1: standard)
 };
 
 // The standard faces of a shape: 1..n (0..9 on the d10), equally likely.
@@ -43,8 +44,13 @@ const char* faceFamilyName(FaceFamily family);
 // repeats allowed).
 std::vector<int64_t> sampleFaceValues(Rng& rng, ShapeId shape, FaceFamily family);
 
+// One value of a die's face distribution: a draw from the family (the
+// standard faces, uniformly, for -1).
+int64_t sampleFaceValue(Rng& rng, ShapeId shape, int family);
+
 // Every die's faces and weights, turn by turn, for a level >= 2 (level 1 has
-// no schedule). Deterministic in (level, seed, shapes, loading); each turn
+// no schedule). Level 5 samples new face values every turn (and its presets,
+// which depend on the picks, live in Match). Deterministic in (level, seed, shapes, loading); each turn
 // can be asked for in any order. `loading` is the Dirichlet concentration of
 // the hidden weights: small = strongly loaded, large = nearly fair.
 class LevelSchedule {
@@ -68,8 +74,8 @@ private:
     double loading_;
     int switchTurn_ = 1;                  // the shared switch turn (2..5)
     std::vector<DieFaces> weighted_;      // levels 2 and 3: each die's sampled weights (and level 3's values)
-    std::vector<int> nextChange_;         // level 4: per die
-    std::vector<int> changes_;            // level 4: changes so far, per die
+    std::vector<int> nextChange_;         // levels 4 and 5: per die
+    std::vector<int> changes_;            // levels 4 and 5: changes so far, per die
     std::deque<std::vector<DieFaces>> turns_; // turns_[t - 1]; a deque, so earlier turns' references stay valid
 };
 
