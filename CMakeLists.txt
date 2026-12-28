@@ -69,9 +69,10 @@ if(DICE_BUILD_SIM)
   add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
 
   add_library(dice_sim STATIC
-    src/sim/d6_labels.cpp
+    src/sim/labels.cpp
     src/sim/playback.cpp
     src/sim/roll_sim.cpp
+    src/sim/shapes.cpp
     src/sim/trajectory.cpp
   )
   target_include_directories(dice_sim PUBLIC include)

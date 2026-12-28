@@ -31,11 +31,13 @@ and has a debug section (gravity, trajectory overlay, GL info).
 ## How it works
 
 - **The random number generator decides every value; physics is only the
-  animation.** A roll first samples both values and a throw seed. Jolt
-  Physics then pre-simulates the throw. During playback each die's pip layout
-  is rotated by one of the cube's 24 symmetries, so the sampled value is on
-  the face that physically landed up. Dice that come to rest leaning on a
-  wall get a small "magic hop" inside the same simulation.
+  animation.** A roll first samples every die's value and a throw seed. Jolt
+  Physics then pre-simulates the throw. During playback each die's labels
+  are rotated by one of its shape's symmetries (12 for a d4, 24 for a d6 or
+  d8, 10 for a d10, 60 for a d12 or d20), so the sampled value is on the face
+  that physically landed up (on a d4, the corner pointing up). Dice that come
+  to rest leaning on a wall or another die get a small "magic hop" inside the
+  same simulation.
 - **Everything is reproducible from a seed.** The RNG is xoshiro256\*\*
   (seeded with splitmix64), with independent streams per turn for the coin
   flip, the values, the throw and the bot. No `std::` distributions are
@@ -124,7 +126,7 @@ The canvas fills the window and renders at the display's pixel density.
 ```
 dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]
 dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]
-dice_cli sim   [--seed S] [--rolls N] [--verbose]      (in every build with Jolt: not cli/web-cli)
+dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--verbose]   (in every build with Jolt: not cli/web-cli)
 ```
 
 `NAME` is `human` or a registered bot (`greedy`, `random`), and
@@ -139,7 +141,7 @@ Emscripten, run them as `node build/web-cli/dice_cli.js ...`.
 `ctest --test-dir build/<preset>` runs whichever tests the preset builds:
 
 - `core_tests`: RNG golden values, distribution checks, the match state machine and win rules.
-- `sim_tests`: settling, flat landings and no tunneling over many throws, the magic hop, deterministic replay, the d6 symmetries and labels.
+- `sim_tests`: the shapes (convex, planar faces, values and opposite sums), their symmetry groups and label assignment, settling, flat landings and no tunneling over many throws of every shape, the magic hop, deterministic replay.
 - `app_tests`: whole matches through `GameFlow`. They check that it matches the bare rules engine and that the dice show the scored values, plus pacing, guards and frame-rate independence.
 - `gfx_tests`: meshes, camera fit, pip atlas, light frustum. These build with the GUI presets, or any preset with `-DDICE_BUILD_GFX=ON`.
 

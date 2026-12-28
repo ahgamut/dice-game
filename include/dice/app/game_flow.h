@@ -93,14 +93,16 @@ public:
     const sim::RollPlayback& playback() const { return playback_; }
     double lastSimMilliseconds() const { return simMilliseconds_; }
 
-    // Where `numDice` dice wait before the first roll, near the player's edge.
-    static std::vector<sim::Pose> waitingPoses(const sim::RollConfig& config, std::size_t numDice);
+    // Where dice of these shapes wait before the first roll, resting flat
+    // near the player's edge.
+    static std::vector<sim::Pose> waitingPoses(const sim::RollConfig& config, const std::vector<ShapeId>& shapes);
 
 private:
     void enter(Stage s);
     void startTurn();
     // After a pick: the next picker's stage, or ReadyToRoll.
     void enterPickOrRoll();
+    std::vector<ShapeId> shapes() const;
     // Where the dice come to rest after the current roll (or still rest).
     std::vector<sim::Pose> landedPoses() const;
 

@@ -14,6 +14,7 @@
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
@@ -82,6 +83,26 @@ JPH::Vec3 randomVector(Rng& rng, float magnitudeLo, float magnitudeHi) {
     return direction * magnitude;
 }
 
+// Where die i of n starts the throw (before jitter). One or two dice keep
+// the original row; more dice get more room, in two rows from four on, the
+// back row higher, so that no two dice can overlap at the start.
+struct Spot {
+    float x, z, jitter, yLo, yHi;
+};
+Spot spawnSpot(std::size_t i, std::size_t n, float trayHalfDepth) {
+    const float front = trayHalfDepth - 1.5f;
+    if (n <= 2) {
+        const float slot = static_cast<float>(i) - static_cast<float>(n - 1) / 2;
+        return {slot * 2.4f, front, 0.4f, 2.5f, 4.0f};
+    }
+    if (n == 3) return {(static_cast<float>(i) - 1) * 2.6f, front, 0.3f, 2.5f, 4.0f};
+    const std::size_t frontCount = (n + 1) / 2;
+    const bool back = i >= frontCount;
+    const std::size_t inRow = back ? n - frontCount : frontCount;
+    const float slot = static_cast<float>(back ? i - frontCount : i) - static_cast<float>(inRow - 1) / 2;
+    return back ? Spot{slot * 2.6f, front - 2.0f, 0.2f, 4.2f, 5.0f} : Spot{slot * 2.6f, front, 0.2f, 2.2f, 3.0f};
+}
+
 Pose toPose(JPH::RVec3Arg p, JPH::QuatArg q) {
     return Pose{{static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ())},
                 {q.GetX(), q.GetY(), q.GetZ(), q.GetW()}};
@@ -89,29 +110,11 @@ Pose toPose(JPH::RVec3Arg p, JPH::QuatArg q) {
 
 } // namespace
 
-Vec3f d6FaceNormal(int face) {
-    static const Vec3f normals[kD6FaceCount] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-    return normals[face];
-}
-
-TopFace d6TopFace(const Quatf& orientation) {
-    TopFace best{0, -2.0f};
-    for (int f = 0; f < kD6FaceCount; ++f) {
-        const float up = rotate(orientation, d6FaceNormal(f)).y;
-        if (up > best.cosine) best = {f, up};
-    }
-    return best;
-}
-
 RollSimulator::RollSimulator(RollConfig config) : config_(config) { ensureJoltInitialized(); }
 
 RollResult RollSimulator::simulate(uint64_t throwSeed, const std::vector<ShapeId>& shapes) const {
-    for (ShapeId s : shapes) {
-        if (s != ShapeId::D6) throw std::invalid_argument("RollSimulator: only D6 is supported");
-    }
     const RollConfig& c = config_;
     const std::size_t numDice = shapes.size();
-    const float half = c.dieEdge / 2;
 
     // Collision filtering: dice collide with the tray and with each other.
     // These must outlive the PhysicsSystem, so they are declared first.
@@ -155,23 +158,43 @@ RollResult RollSimulator::simulate(uint64_t throwSeed, const std::vector<ShapeId
     addStatic({w + t, wallHalfHeight, ht}, {0, wallHalfHeight, -(d + ht)}, c.wallFriction, c.wallRestitution);
     addStatic({w + t, wallHalfHeight, ht}, {0, wallHalfHeight, d + ht}, c.wallFriction, c.wallRestitution);
 
-    // Throw: dice start in a row near the player's edge and are flung toward
-    // the far wall with random spread, spin and orientation.
+    // Collision shapes. The d6 is a rounded box; the others are convex hulls
+    // whose edges Jolt rounds by the convex radius while keeping the faces
+    // where they are.
+    std::vector<const ShapeGeometry*> geometry;
+    std::vector<JPH::RefConst<JPH::Shape>> shapeOf;
+    for (ShapeId id : shapes) {
+        const ShapeGeometry& g = shapeGeometry(id);
+        geometry.push_back(&g);
+        if (id == ShapeId::D6) {
+            shapeOf.push_back(new JPH::BoxShape(JPH::Vec3::sReplicate(c.dieEdge / 2), c.dieCornerRadius));
+            continue;
+        }
+        JPH::Array<JPH::Vec3> points;
+        for (const Vec3f& v : g.vertices) points.push_back(JPH::Vec3(v.x, v.y, v.z) * c.dieEdge);
+        const JPH::ConvexHullShapeSettings settings(points, g.convexRadius * c.dieEdge);
+        const JPH::ShapeSettings::ShapeResult hull = settings.Create();
+        if (hull.HasError()) throw std::runtime_error("RollSimulator: hull for " + std::string(shapeName(id)) + ": " +
+                                                      hull.GetError().c_str());
+        shapeOf.push_back(hull.Get());
+    }
+
+    // Throw: dice start near the player's edge and are flung toward the far
+    // wall with random spread, spin and orientation.
     Rng rng(throwSeed);
     std::vector<JPH::BodyID> dice;
-    const JPH::RefConst<JPH::Shape> dieShape = new JPH::BoxShape(JPH::Vec3::sReplicate(half), c.dieCornerRadius);
     for (std::size_t i = 0; i < numDice; ++i) {
-        const float slot = static_cast<float>(i) - static_cast<float>(numDice - 1) / 2;
-        const float px = slot * 2.4f + uniformf(rng, -0.4f, 0.4f);
-        const float py = uniformf(rng, 2.5f, 4.0f);
-        const float pz = d - 1.5f + uniformf(rng, -0.4f, 0.4f);
+        const Spot spot = spawnSpot(i, numDice, d);
+        const float px = spot.x + uniformf(rng, -spot.jitter, spot.jitter);
+        const float py = uniformf(rng, spot.yLo, spot.yHi);
+        const float pz = spot.z + uniformf(rng, -spot.jitter, spot.jitter);
         const JPH::Quat rotation = randomRotation(rng);
         const float vx = uniformf(rng, -4.0f, 4.0f);
         const float vy = uniformf(rng, -1.0f, 3.0f);
         const float vz = -uniformf(rng, 14.0f, 22.0f);
         const JPH::Vec3 spin = randomVector(rng, 15.0f, 40.0f);
 
-        JPH::BodyCreationSettings s(dieShape, JPH::RVec3(px, py, pz), rotation, JPH::EMotionType::Dynamic,
+        JPH::BodyCreationSettings s(shapeOf[i], JPH::RVec3(px, py, pz), rotation, JPH::EMotionType::Dynamic,
                                     kMovingLayer);
         s.mMotionQuality = JPH::EMotionQuality::LinearCast;
         s.mFriction = c.dieFriction;
@@ -193,7 +216,8 @@ RollResult RollSimulator::simulate(uint64_t throwSeed, const std::vector<ShapeId
     };
     auto isResting = [&](std::size_t i) {
         const Pose& p = poses[i];
-        return d6TopFace(p.orientation).cosine >= c.flatCosine && p.position.y <= half + c.restingHeightTolerance;
+        return topReading(*geometry[i], p.orientation).cosine >= c.flatCosine &&
+               p.position.y <= geometry[i]->restHeight() * c.dieEdge + c.restingHeightTolerance;
     };
 
     // Kicks a cocked die back up toward the middle of the tray, spinning.
@@ -242,7 +266,7 @@ RollResult RollSimulator::simulate(uint64_t throwSeed, const std::vector<ShapeId
 
     result.allFlat = true;
     for (std::size_t i = 0; i < numDice; ++i) {
-        result.topFace.push_back(d6TopFace(poses[i].orientation));
+        result.top.push_back(topReading(*geometry[i], poses[i].orientation));
         result.allFlat = result.allFlat && isResting(i);
     }
 

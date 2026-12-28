@@ -144,9 +144,12 @@ void drawSceneOverlay(AppState& s) {
             ImVec2 p;
             if (toScreen(cam, t.at(h.frame, h.die).position, p)) dl->AddCircle(p, 6, IM_COL32(255, 255, 0, 255), 0, 2);
         }
-        // Normal of the face pointing up, from each die's center.
-        for (const sim::Pose& pose : poses) {
-            const sim::Vec3f n = sim::rotate(pose.orientation, sim::d6FaceNormal(sim::d6TopFace(pose.orientation).face));
+        // The reading pointing up (face normal, or corner on a d4), from each die's center.
+        for (std::size_t d = 0; d < poses.size(); ++d) {
+            const sim::Pose& pose = poses[d];
+            const sim::ShapeGeometry& shape = sim::shapeGeometry(s.flow.settings().dice[d].shape);
+            const sim::Vec3f n =
+                sim::rotate(pose.orientation, shape.readings[static_cast<std::size_t>(sim::topReading(shape, pose.orientation).reading)]);
             ImVec2 a, b;
             const sim::Vec3f tip{pose.position.x + n.x * edge, pose.position.y + n.y * edge, pose.position.z + n.z * edge};
             if (toScreen(cam, pose.position, a) && toScreen(cam, tip, b)) dl->AddLine(a, b, IM_COL32(255, 255, 255, 220), 2);
@@ -524,7 +527,7 @@ void showSettings(AppState& s) {
         ImGui::SetNextItemWidth(width);
         if (ImGui::SliderFloat("gravity", &config.gravity, 50.0f, 800.0f, "%.0f")) s.flow.setRollConfig(config);
         ImGui::TextDisabled("Changes the animation only, from the next roll.");
-        ImGui::Checkbox("trajectories and up normals", &s.showTrajectories);
+        ImGui::Checkbox("trajectories and top readings", &s.showTrajectories);
         if (s.flow.hasMatch()) ImGui::Text("Stage: %s", app::stageName(s.flow.stage()));
         if (s.flow.hasMatch() && !s.flow.playback().empty()) {
             const sim::RollResult& r = s.flow.playback().roll();

@@ -12,7 +12,7 @@
 #include "dice/app/game_flow.h"
 #include "dice/core/bot.h"
 #include "dice/core/value.h"
-#include "dice/sim/d6_labels.h"
+#include "dice/sim/shapes.h"
 
 namespace {
 
@@ -43,8 +43,11 @@ bool nearPose(const sim::Pose& a, const sim::Pose& b, float eps = 1e-3f) {
            std::fabs(dot) > 1 - eps;
 }
 
-// Pips on the face of the mesh that points up.
-int shownValue(const sim::Pose& pose) { return sim::d6BaseLabel(sim::d6TopFace(pose.orientation).face); }
+// Value on the mesh's reading that points up.
+int shownValue(ShapeId shape, const sim::Pose& pose) {
+    const sim::ShapeGeometry& g = sim::shapeGeometry(shape);
+    return g.baseLabels[static_cast<std::size_t>(sim::topReading(g, pose.orientation).reading)];
+}
 
 int pipsOf(const ValuePtr& v) { return static_cast<int>(dynamic_cast<const IntValue&>(*v).get()); }
 
@@ -93,7 +96,8 @@ void playAndReplay(const GameSettings& base, const std::vector<uint64_t>& seeds,
                 const std::vector<sim::Pose> poses = f.dicePoses();
                 CHECK(poses.size() == s.dice.size());
                 for (std::size_t d = 0; d < poses.size(); ++d)
-                    valuesShown = valuesShown && shownValue(poses[d]) == pipsOf(f.match().currentRoll().valueOfDie[d]);
+                    valuesShown = valuesShown && shownValue(s.dice[d].shape, poses[d]) ==
+                                                     pipsOf(f.match().currentRoll().valueOfDie[d]);
                 if (f.canNextTurn()) f.nextTurn();
                 else finished = true;
             }
@@ -146,11 +150,13 @@ void testFullMatchMatchesRules() {
     playAndReplay(s, {1, 2, 3, 77, 0xabcdef}, second);
 }
 
-// Four dice: the second picker really chooses, and all four are rolled.
+// Four mixed dice: the second picker really chooses, all four are rolled,
+// and each shows its value (the d4 at its top corner).
 void testFourDiceMatch() {
     GameSettings s;
     s.targetScore = 25;
-    s.dice = {standardD6("A", {}), standardD6("B", {}), standardD6("C", {}), standardD6("D", {})};
+    s.dice = {standardDie(ShapeId::D4, "A", {}), standardDie(ShapeId::D10, "B", {}),
+              standardDie(ShapeId::D20, "C", {}), standardDie(ShapeId::D12, "D", {})};
     bool humanPickedSecond = false;
     playAndReplay(s, {4, 5, 6}, humanPickedSecond);
     CHECK(humanPickedSecond);
@@ -170,6 +176,22 @@ void testFourDiceMatch() {
     f.roll();
     CHECK(f.dicePoses().size() == 4);
     CHECK(f.playback().numDice() == 4);
+}
+
+// Every shape at once, and the dice wait at their own resting heights.
+void testSixShapesMatch() {
+    GameSettings s;
+    s.targetScore = 40;
+    s.dice.clear();
+    for (ShapeId id : kAllShapes) s.dice.push_back(standardDie(id, shapeName(id), {}));
+    GameFlow f;
+    const std::vector<sim::Pose> waiting = GameFlow::waitingPoses(f.rollConfig(), {kAllShapes.begin(), kAllShapes.end()});
+    bool heights = true;
+    for (std::size_t d = 0; d < waiting.size(); ++d)
+        heights = heights && std::fabs(waiting[d].position.y - sim::shapeGeometry(kAllShapes[d]).restHeight()) < 1e-6f;
+    CHECK(heights);
+    bool humanPickedSecond = false;
+    playAndReplay(s, {8, 9}, humanPickedSecond);
 }
 
 void testBotThinkingAndGuards() {
@@ -229,7 +251,7 @@ void testRollPacingAndScores() {
     s.seed = seedWithFirstPicker(kHuman, 5);
     f.newMatch(s);
     // Before the first roll the dice wait at the near edge.
-    const std::vector<sim::Pose> waiting = GameFlow::waitingPoses(f.rollConfig(), 2);
+    const std::vector<sim::Pose> waiting = GameFlow::waitingPoses(f.rollConfig(), {ShapeId::D6, ShapeId::D6});
     bool atWaiting = true;
     for (std::size_t d = 0; d < 2; ++d) atWaiting = atWaiting && nearPose(f.dicePoses()[d], waiting[d]);
     CHECK(atWaiting);
@@ -338,6 +360,7 @@ int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests = {
         {"full match matches rules", testFullMatchMatchesRules},
         {"four dice match", testFourDiceMatch},
+        {"six shapes match", testSixShapesMatch},
         {"bot thinking and guards", testBotThinkingAndGuards},
         {"roll pacing and scores", testRollPacingAndScores},
         {"deterministic", testDeterministic},

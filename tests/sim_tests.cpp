@@ -1,17 +1,21 @@
-// Tests for dice_sim (Jolt roll pre-simulation). Exits non-zero on failure.
+// Tests for dice_sim (shapes, labels, Jolt roll pre-simulation). Exits
+// non-zero on failure.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "dice/core/rng.h"
-#include "dice/sim/d6_labels.h"
+#include "dice/sim/labels.h"
 #include "dice/sim/playback.h"
 #include "dice/sim/roll_sim.h"
+#include "dice/sim/shapes.h"
 #include "dice/sim/trajectory.h"
 
 namespace {
@@ -37,19 +41,35 @@ bool samePose(const Pose& a, const Pose& b) { return std::memcmp(&a, &b, sizeof(
 
 bool near(float a, float b, float eps = 1e-5f) { return std::fabs(a - b) <= eps; }
 
-void testTopFace() {
-    CHECK(d6TopFace(Quatf{}).face == 2); // +Y up at identity
-    CHECK(near(d6TopFace(Quatf{}).cosine, 1.0f));
+Vec3f cross(const Vec3f& a, const Vec3f& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+float dot(const Vec3f& a, const Vec3f& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3f sub(const Vec3f& a, const Vec3f& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+float length(const Vec3f& a) { return std::sqrt(dot(a, a)); }
+
+void testTopReading() {
+    const ShapeGeometry& d6 = shapeGeometry(ShapeId::D6);
+    CHECK(topReading(d6, Quatf{}).reading == 2); // +Y up at identity
+    CHECK(near(topReading(d6, Quatf{}).cosine, 1.0f));
 
     // +90 degrees about X maps -Z to +Y.
     const float s = std::sqrt(0.5f);
-    const TopFace t = d6TopFace(Quatf{s, 0, 0, s});
-    CHECK(t.face == 5);
+    const TopReading t = topReading(d6, Quatf{s, 0, 0, s});
+    CHECK(t.reading == 5);
     CHECK(near(t.cosine, 1.0f));
 
     // 45 degrees about Z: tilted onto an edge, two faces tie at cos 45.
     const float c = std::cos(0.3926991f), sn = std::sin(0.3926991f);
-    CHECK(near(d6TopFace(Quatf{0, 0, sn, c}).cosine, std::sqrt(0.5f), 1e-4f));
+    CHECK(near(topReading(d6, Quatf{0, 0, sn, c}).cosine, std::sqrt(0.5f), 1e-4f));
+
+    // Every other shape rests flat at identity with reading 0 up; the d4 is
+    // read at its top corner.
+    for (ShapeId id : kAllShapes) {
+        if (id == ShapeId::D6) continue;
+        const TopReading top = topReading(shapeGeometry(id), Quatf{});
+        CHECK(top.reading == 0 && near(top.cosine, 1.0f));
+    }
 }
 
 void testTrajectorySample() {
@@ -73,14 +93,18 @@ void testTrajectorySample() {
 
 void testDeterministic() {
     const RollSimulator sim;
-    for (uint64_t seed : {1ull, 2ull, 0xfeedfaceull}) {
-        const RollResult a = sim.simulate(seed, kTwoD6);
-        const RollResult b = sim.simulate(seed, kTwoD6);
-        CHECK(a.trajectory.frameCount() == b.trajectory.frameCount());
-        bool same = a.trajectory.frameCount() == b.trajectory.frameCount();
-        for (std::size_t f = 0; same && f < a.trajectory.frameCount(); ++f)
-            for (std::size_t d = 0; d < 2; ++d) same = same && samePose(a.trajectory.at(f, d), b.trajectory.at(f, d));
-        CHECK(same);
+    const std::vector<ShapeId> mixed{ShapeId::D20, ShapeId::D4, ShapeId::D10, ShapeId::D12};
+    for (const auto& shapes : {kTwoD6, mixed}) {
+        for (uint64_t seed : {1ull, 2ull, 0xfeedfaceull}) {
+            const RollResult a = sim.simulate(seed, shapes);
+            const RollResult b = sim.simulate(seed, shapes);
+            CHECK(a.trajectory.frameCount() == b.trajectory.frameCount());
+            bool same = a.trajectory.frameCount() == b.trajectory.frameCount();
+            for (std::size_t f = 0; same && f < a.trajectory.frameCount(); ++f)
+                for (std::size_t d = 0; d < shapes.size(); ++d)
+                    same = same && samePose(a.trajectory.at(f, d), b.trajectory.at(f, d));
+            CHECK(same);
+        }
     }
     const RollResult x = sim.simulate(1, kTwoD6);
     const RollResult y = sim.simulate(2, kTwoD6);
@@ -88,58 +112,84 @@ void testDeterministic() {
 }
 
 // Many rolls: every one settles flat on the floor, and no die ever leaves the
-// tray or sinks through the floor (no tunneling).
-void testManyRolls() {
+// tray or sinks through the floor (no tunneling). A die's center stays at
+// least its inradius (face flush) from the floor, walls and ceiling.
+void checkManyRolls(const std::vector<ShapeId>& shapes, int rolls, uint64_t seedBase) {
     const RollSimulator sim;
     const RollConfig& c = sim.config();
-    const float half = c.dieEdge / 2;
     const float slack = 0.01f; // tolerated penetration into walls and ceiling
-    // Hard landings can briefly sink a die into the floor: at most 0.012 of
-    // an edge over 2000 rolls at gravity 180 and 200.
-    const float floorSlack = 0.02f;
-    const int rolls = 300;
+    // Hard landings (and dice landing on dice) can briefly sink a die into
+    // the floor. Measured over 1500 mixed rolls: at most 0.038 (a d4), and
+    // never for more than 2 frames (8 ms) in a row; two d6 alone stay under
+    // 0.012.
+    const float floorSlack = 0.05f;
     int hopsTotal = 0;
     double totalDuration = 0;
     for (int r = 0; r < rolls; ++r) {
-        const uint64_t seed = deriveSeed(42, stream::kThrow, static_cast<uint64_t>(r));
-        const RollResult res = sim.simulate(seed, kTwoD6);
+        const uint64_t seed = deriveSeed(seedBase, stream::kThrow, static_cast<uint64_t>(r));
+        const RollResult res = sim.simulate(seed, shapes);
         const Trajectory& t = res.trajectory;
         CHECK(res.settled);
         CHECK(res.allFlat);
-        CHECK(res.topFace.size() == 2);
+        CHECK(res.top.size() == shapes.size());
         CHECK(t.duration() < c.maxSeconds);
         hopsTotal += static_cast<int>(res.hops.size());
         totalDuration += t.duration();
 
         bool inside = true;
         for (std::size_t f = 0; f < t.frameCount(); ++f) {
-            for (std::size_t d = 0; d < 2; ++d) {
+            for (std::size_t d = 0; d < shapes.size(); ++d) {
+                const float in = shapeGeometry(shapes[d]).inradius * c.dieEdge;
                 const Vec3f& p = t.at(f, d).position;
-                inside = inside && std::fabs(p.x) <= c.trayHalfWidth - half + slack &&
-                         std::fabs(p.z) <= c.trayHalfDepth - half + slack && p.y >= half - floorSlack &&
-                         p.y <= c.ceilingHeight - half + slack;
+                inside = inside && std::fabs(p.x) <= c.trayHalfWidth - in + slack &&
+                         std::fabs(p.z) <= c.trayHalfDepth - in + slack && p.y >= in - floorSlack &&
+                         p.y <= c.ceilingHeight - in + slack;
             }
         }
         CHECK(inside);
         if (!inside) std::fprintf(stderr, "  roll %d left the tray\n", r);
 
-        for (std::size_t d = 0; d < 2; ++d) {
+        for (std::size_t d = 0; d < shapes.size(); ++d) {
+            const ShapeGeometry& g = shapeGeometry(shapes[d]);
             const Pose& p = t.final(d);
-            CHECK(near(p.position.y, half, 0.03f));
-            const TopFace tf = d6TopFace(p.orientation);
-            CHECK(tf.face == res.topFace[d].face);
-            CHECK(tf.cosine >= c.flatCosine);
+            // On the floor: at its flat height, or a little above it when it
+            // is propped on another die but still within the flatness limit
+            // (with many dice this happens about once in 400 dice).
+            const float flat = g.restHeight() * c.dieEdge;
+            const bool onFloor = p.position.y >= flat - floorSlack && p.position.y <= flat + c.restingHeightTolerance;
+            CHECK(onFloor);
+            if (!onFloor)
+                std::fprintf(stderr, "  roll %d die %zu (%s): rests at y=%.4f, flat height %.4f\n", r, d,
+                             shapeName(shapes[d]), p.position.y, flat);
+            if (shapes.size() <= 2) CHECK(near(p.position.y, flat, 0.03f)); // alone, dice settle fully flat
+            const TopReading tr = topReading(g, p.orientation);
+            CHECK(tr.reading == res.top[d].reading);
+            CHECK(tr.cosine >= c.flatCosine);
         }
-        for (const HopEvent& h : res.hops) CHECK(h.frame < t.frameCount() && h.die < 2);
+        for (const HopEvent& h : res.hops) CHECK(h.frame < t.frameCount() && h.die < shapes.size());
     }
-    std::printf("  %d rolls, mean %.3fs, %d hops\n", rolls, totalDuration / rolls, hopsTotal);
+    std::string names;
+    for (ShapeId s : shapes) names += std::string(names.empty() ? "" : ",") + shapeName(s);
+    std::printf("  %-22s %d rolls, mean %.3fs, %d hops\n", names.c_str(), rolls, totalDuration / rolls, hopsTotal);
+}
+
+void testManyRolls() { checkManyRolls(kTwoD6, 300, 42); }
+
+void testManyRollsAllShapes() {
+    using S = ShapeId;
+    checkManyRolls({S::D4, S::D4}, 80, 1);
+    checkManyRolls({S::D8, S::D10}, 80, 2);
+    checkManyRolls({S::D12, S::D20}, 80, 3);
+    checkManyRolls({S::D4, S::D6, S::D8}, 60, 4);
+    checkManyRolls({S::D20, S::D12, S::D10, S::D8, S::D6, S::D4}, 60, 5);
+    checkManyRolls({S::D20, S::D20, S::D20, S::D20, S::D20, S::D20}, 40, 6);
 }
 
 // Cocked dice get a magic hop: find a few rolls that need one and check the
 // hop is visible (the die leaves the floor) and the roll still ends flat.
 void testMagicHop() {
     const RollSimulator sim;
-    const float half = sim.config().dieEdge / 2;
+    const ShapeGeometry& d6 = shapeGeometry(ShapeId::D6);
     int found = 0;
     for (uint64_t r = 0; r < 5000 && found < 3; ++r) {
         const RollResult res = sim.simulate(deriveSeed(7, stream::kThrow, r), kTwoD6);
@@ -150,8 +200,8 @@ void testMagicHop() {
             const Trajectory& t = res.trajectory;
             // At the hop the die is at rest but not flat on the floor.
             const Pose& before = t.at(h.frame, h.die);
-            CHECK(d6TopFace(before.orientation).cosine < sim.config().flatCosine ||
-                  before.position.y > half + sim.config().restingHeightTolerance);
+            CHECK(topReading(d6, before.orientation).cosine < sim.config().flatCosine ||
+                  before.position.y > d6.restHeight() + sim.config().restingHeightTolerance);
             float peak = before.position.y;
             for (std::size_t f = h.frame; f < t.frameCount() && f < h.frame + 120; ++f)
                 peak = std::fmax(peak, t.at(f, h.die).position.y);
@@ -162,80 +212,196 @@ void testMagicHop() {
     std::printf("  found %d rolls with hops\n", found);
 }
 
-Vec3f cross(const Vec3f& a, const Vec3f& b) {
-    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-float dot(const Vec3f& a, const Vec3f& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+// Each shape is a proper convex polyhedron in the right size and layout.
+void testGeometry() {
+    for (ShapeId id : kAllShapes) {
+        const ShapeGeometry& g = shapeGeometry(id);
+        const int n = faceCount(id);
+        CHECK(g.id == id);
+        CHECK(static_cast<int>(g.readings.size()) == n && static_cast<int>(g.baseLabels.size()) == n);
+        CHECK(g.faces.size() == g.faceNormals.size());
+        CHECK(static_cast<int>(g.faces.size()) == (id == ShapeId::D4 ? 4 : n));
+        CHECK(g.readsCorner == (id == ShapeId::D4));
+        CHECK(g.inradius > 0.25f && g.inradius < 0.7f);
+        CHECK(g.convexRadius > 0 && g.convexRadius < g.inradius / 2);
 
-void testD6Symmetries() {
-    const auto& all = d6Symmetries();
-    CHECK(all.size() == 24);
-    bool distinct = true;
-    for (std::size_t i = 0; i < all.size(); ++i)
-        for (std::size_t j = i + 1; j < all.size(); ++j) distinct = distinct && all[i].m != all[j].m;
-    CHECK(distinct);
-
-    // The quaternion form rotates face normals exactly like the matrix.
-    for (const D6Symmetry& r : all) {
-        const Quatf q = toQuat(r);
-        CHECK(near(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w, 1.0f));
-        for (int f = 0; f < kD6FaceCount; ++f) {
-            const Vec3f n = d6FaceNormal(f);
-            const Vec3f rq = rotate(q, n);
-            const Vec3f rm{r.m[0][0] * n.x + r.m[0][1] * n.y + r.m[0][2] * n.z,
-                           r.m[1][0] * n.x + r.m[1][1] * n.y + r.m[1][2] * n.z,
-                           r.m[2][0] * n.x + r.m[2][1] * n.y + r.m[2][2] * n.z};
-            CHECK(near(rq.x, rm.x) && near(rq.y, rm.y) && near(rq.z, rm.z));
+        // Euler's formula, planar faces at the inradius, counterclockwise
+        // corners seen from outside, everything inside every face plane.
+        std::size_t corners = 0;
+        bool planar = true, ccw = true, convex = true, unit = true;
+        for (std::size_t f = 0; f < g.faces.size(); ++f) {
+            const auto& face = g.faces[f];
+            const Vec3f& nrm = g.faceNormals[f];
+            unit = unit && near(length(nrm), 1.0f, 1e-5f);
+            corners += face.size();
+            for (std::size_t k = 0; k < face.size(); ++k) {
+                const Vec3f& a = g.vertices[static_cast<std::size_t>(face[k])];
+                const Vec3f& b = g.vertices[static_cast<std::size_t>(face[(k + 1) % face.size()])];
+                const Vec3f& c = g.vertices[static_cast<std::size_t>(face[(k + 2) % face.size()])];
+                planar = planar && near(dot(a, nrm), g.inradius, 1e-4f);
+                ccw = ccw && dot(cross(sub(b, a), sub(c, b)), nrm) > 0;
+            }
+            for (const Vec3f& v : g.vertices) convex = convex && dot(v, nrm) <= g.inradius + 1e-4f;
         }
+        const std::size_t edges = corners / 2;
+        CHECK(static_cast<long>(g.vertices.size()) - static_cast<long>(edges) + static_cast<long>(g.faces.size()) == 2);
+        CHECK(planar);
+        CHECK(ccw);
+        CHECK(convex);
+        CHECK(unit);
+
+        // Readings: unit, distinct, face normals (or corner directions on
+        // the d4, each pointing away from the opposite face).
+        bool readingsOk = true;
+        for (std::size_t i = 0; i < g.readings.size(); ++i) {
+            readingsOk = readingsOk && near(length(g.readings[i]), 1.0f, 1e-5f);
+            for (std::size_t j = i + 1; j < g.readings.size(); ++j)
+                readingsOk = readingsOk && dot(g.readings[i], g.readings[j]) < 0.999f;
+            bool matches = false;
+            for (const Vec3f& nrm : g.faceNormals) {
+                const float c = dot(g.readings[i], nrm);
+                matches = matches || (g.readsCorner ? c < -0.9999f : c > 0.9999f);
+            }
+            readingsOk = readingsOk && matches;
+        }
+        CHECK(readingsOk);
+
+        // Values: 1..n (0..9 on the d10), each once; opposite faces sum to
+        // lo + hi on every die but the d4.
+        std::vector<int> sorted = g.baseLabels;
+        std::sort(sorted.begin(), sorted.end());
+        const int lo = id == ShapeId::D10 ? 0 : 1;
+        bool values = true;
+        for (int i = 0; i < n; ++i) values = values && sorted[static_cast<std::size_t>(i)] == lo + i;
+        CHECK(values);
+        if (id != ShapeId::D4) {
+            bool opposite = true;
+            for (std::size_t i = 0; i < g.readings.size(); ++i)
+                for (std::size_t j = 0; j < g.readings.size(); ++j)
+                    if (dot(g.readings[i], g.readings[j]) < -0.9999f)
+                        opposite = opposite && g.baseLabels[i] + g.baseLabels[j] == 2 * lo + n - 1;
+            CHECK(opposite);
+        }
+    }
+    // The d6 keeps its historical layout, counterclockwise 1-2-3.
+    const ShapeGeometry& d6 = shapeGeometry(ShapeId::D6);
+    CHECK(d6.baseLabels == std::vector<int>({3, 4, 1, 6, 2, 5}));
+    CHECK(near(d6.readings[0].x, 1) && near(d6.readings[3].y, -1) && near(d6.readings[5].z, -1));
+    Vec3f normalOf[7];
+    for (std::size_t f = 0; f < 6; ++f) normalOf[d6.baseLabels[f]] = d6.readings[f];
+    CHECK(dot(cross(normalOf[1], normalOf[2]), normalOf[3]) > 0.5f);
+}
+
+void testSymmetries() {
+    const std::size_t expected[] = {12, 24, 24, 10, 60, 60};
+    for (std::size_t k = 0; k < kAllShapes.size(); ++k) {
+        const ShapeId id = kAllShapes[k];
+        const ShapeGeometry& g = shapeGeometry(id);
+        const auto& all = shapeSymmetries(id);
+        CHECK(all.size() == expected[k]);
+        bool distinct = true, permutations = true, rotates = true, identity = false;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const Symmetry& s = all[i];
+            for (std::size_t j = i + 1; j < all.size(); ++j) distinct = distinct && s.image != all[j].image;
+            std::vector<int> sorted = s.image;
+            std::sort(sorted.begin(), sorted.end());
+            for (std::size_t r = 0; r < sorted.size(); ++r) permutations = permutations && sorted[r] == static_cast<int>(r);
+            const Quatf& q = s.rotation;
+            rotates = rotates && near(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w, 1.0f);
+            bool fixed = true;
+            for (std::size_t r = 0; r < g.readings.size(); ++r) {
+                const Vec3f moved = rotate(q, g.readings[r]);
+                const Vec3f& target = g.readings[static_cast<std::size_t>(s.image[r])];
+                rotates = rotates && near(moved.x, target.x, 1e-4f) && near(moved.y, target.y, 1e-4f) &&
+                          near(moved.z, target.z, 1e-4f);
+                fixed = fixed && s.image[r] == static_cast<int>(r);
+            }
+            identity = identity || fixed;
+        }
+        // Closed under composition.
+        bool closed = true;
+        for (const Symmetry& a : all)
+            for (const Symmetry& b : all) {
+                std::vector<int> ab(a.image.size());
+                for (std::size_t r = 0; r < ab.size(); ++r) ab[r] = a.image[static_cast<std::size_t>(b.image[r])];
+                closed = closed && std::any_of(all.begin(), all.end(), [&](const Symmetry& c) { return c.image == ab; });
+            }
+        CHECK(distinct);
+        CHECK(permutations);
+        CHECK(rotates);
+        CHECK(identity);
+        CHECK(closed);
     }
 }
 
-// Every (landed face, value) pair can be shown, and the result is still a
-// proper die: opposite faces sum to 7 and 1-2-3 keep their handedness.
-void testD6LabelAssignment() {
+// Every (landed reading, value) pair can be shown on every shape, the same
+// number of ways (the stabilizer), and the die stays a proper die.
+void testLabelAssignment() {
     Rng rng(3);
-    for (int face = 0; face < kD6FaceCount; ++face) {
-        for (int value = 1; value <= 6; ++value) {
-            for (int trial = 0; trial < 8; ++trial) {
-                const D6Symmetry r = d6SymmetryShowing(value, face, rng);
-                CHECK(d6LabelOnFace(r, face) == value);
-                Vec3f normalOf[7];
-                for (int f = 0; f < kD6FaceCount; f += 2) {
-                    CHECK(d6LabelOnFace(r, f) + d6LabelOnFace(r, f + 1) == 7);
-                }
-                for (int f = 0; f < kD6FaceCount; ++f) normalOf[d6LabelOnFace(r, f)] = d6FaceNormal(f);
-                CHECK(dot(cross(normalOf[1], normalOf[2]), normalOf[3]) > 0.5f);
+    for (ShapeId id : kAllShapes) {
+        const ShapeGeometry& g = shapeGeometry(id);
+        const auto& all = shapeSymmetries(id);
+        const int n = faceCount(id);
+        bool shown = true, sameWays = true;
+        for (int reading = 0; reading < n; ++reading) {
+            for (int value : g.baseLabels) {
+                int ways = 0;
+                for (const Symmetry& s : all) ways += labelAt(g, s, reading) == value;
+                sameWays = sameWays && ways * n == static_cast<int>(all.size());
+                for (int trial = 0; trial < 3; ++trial)
+                    shown = shown && labelAt(g, symmetryShowing(id, value, reading, rng), reading) == value;
             }
         }
+        CHECK(shown);
+        CHECK(sameWays);
+        bool threw = false;
+        try {
+            symmetryShowing(id, 99, 0, rng);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
     }
-    // The base layout itself is counterclockwise 1-2-3.
-    Vec3f base[7];
-    for (int f = 0; f < kD6FaceCount; ++f) base[d6BaseLabel(f)] = d6FaceNormal(f);
-    CHECK(dot(cross(base[1], base[2]), base[3]) > 0.5f);
+    // The d6 keeps opposite faces summing to 7 and 1-2-3 counterclockwise.
+    const ShapeGeometry& d6 = shapeGeometry(ShapeId::D6);
+    for (const Symmetry& s : shapeSymmetries(ShapeId::D6)) {
+        Vec3f normalOf[7];
+        for (int f = 0; f < 6; f += 2) CHECK(labelAt(d6, s, f) + labelAt(d6, s, f + 1) == 7);
+        for (int f = 0; f < 6; ++f) normalOf[labelAt(d6, s, f)] = d6.readings[static_cast<std::size_t>(f)];
+        CHECK(dot(cross(normalOf[1], normalOf[2]), normalOf[3]) > 0.5f);
+    }
 }
 
-// End to end: after playback, the mesh face pointing up carries the value.
+// End to end: after playback, the mesh reading pointing up carries the value.
 void testPlaybackShowsValues() {
     const RollSimulator sim;
     Rng values(11);
-    for (uint64_t seed = 0; seed < 40; ++seed) {
-        const RollResult roll = sim.simulate(seed, kTwoD6);
-        const std::vector<int> want{static_cast<int>(values.range(1, 6)), static_cast<int>(values.range(1, 6))};
-        RollPlayback playback(roll, d6LabelRotations(roll, want, seed));
-        CHECK(!playback.finished());
-        playback.advance(0.25f);
-        CHECK(near(playback.time(), 0.25f));
-        playback.finish();
-        CHECK(playback.finished());
-        for (std::size_t d = 0; d < 2; ++d) {
-            const TopFace meshTop = d6TopFace(playback.visualPose(d).orientation);
-            CHECK(meshTop.cosine > 0.99f);
-            CHECK(d6BaseLabel(meshTop.face) == want[d]);
+    const std::vector<ShapeId> mixed{ShapeId::D4, ShapeId::D8, ShapeId::D10, ShapeId::D12, ShapeId::D20, ShapeId::D6};
+    for (const auto& shapes : {kTwoD6, mixed}) {
+        for (uint64_t seed = 0; seed < 30; ++seed) {
+            const RollResult roll = sim.simulate(seed, shapes);
+            std::vector<int> want;
+            for (ShapeId s : shapes) {
+                const auto& labels = shapeGeometry(s).baseLabels;
+                want.push_back(labels[static_cast<std::size_t>(values.below(labels.size()))]);
+            }
+            RollPlayback playback(roll, labelRotations(roll, shapes, want, seed));
+            CHECK(!playback.finished());
+            playback.advance(0.25f);
+            CHECK(near(playback.time(), 0.25f));
+            playback.finish();
+            CHECK(playback.finished());
+            for (std::size_t d = 0; d < shapes.size(); ++d) {
+                const ShapeGeometry& g = shapeGeometry(shapes[d]);
+                const TopReading meshTop = topReading(g, playback.visualPose(d).orientation);
+                CHECK(meshTop.cosine > 0.99f);
+                CHECK(g.baseLabels[static_cast<std::size_t>(meshTop.reading)] == want[d]);
+            }
+            // Label rotations are deterministic in the seed.
+            const auto a = labelRotations(roll, shapes, want, seed);
+            const auto b = labelRotations(roll, shapes, want, seed);
+            CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(Quatf)) == 0);
         }
-        // Label rotations are deterministic in the seed.
-        const auto a = d6LabelRotations(roll, want, seed);
-        const auto b = d6LabelRotations(roll, want, seed);
-        CHECK(std::memcmp(&a[0], &b[0], sizeof(Quatf)) == 0);
     }
 }
 
@@ -243,13 +409,15 @@ void testPlaybackShowsValues() {
 
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests = {
-        {"d6 top face", testTopFace},
+        {"top reading", testTopReading},
         {"trajectory sampling", testTrajectorySample},
+        {"geometry", testGeometry},
+        {"symmetries", testSymmetries},
+        {"label assignment", testLabelAssignment},
         {"deterministic replay", testDeterministic},
         {"many rolls settle in tray", testManyRolls},
+        {"all shapes settle in tray", testManyRollsAllShapes},
         {"magic hop", testMagicHop},
-        {"d6 symmetries", testD6Symmetries},
-        {"d6 label assignment", testD6LabelAssignment},
         {"playback shows values", testPlaybackShowsValues},
     };
     for (const auto& [name, fn] : tests) {

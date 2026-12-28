@@ -2,7 +2,7 @@
 //
 //   dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]
 //   dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]
-//   dice_cli sim   [--seed S] [--rolls N] [--verbose]      (when built with dice_sim)
+//   dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--verbose]   (when built with dice_sim)
 //
 // NAME is "human" or a registered bot name. LIST is the dice on the table,
 // e.g. "d6,d20,d4" (2..6 dice; default: a red and a blue d6). Output for a
@@ -57,7 +57,7 @@ struct Options {
                  "usage:\n"
                  "  dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]\n"
                  "  dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]\n"
-                 "  dice_cli sim   [--seed S] [--rolls N] [--verbose]\n"
+                 "  dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--verbose]\n"
                  "LIST is %d..%d comma-separated shapes (d4 d6 d8 d10 d12 d20), default d6,d6.\n"
                  "NAME is 'human' or one of:",
                  kMinDice, kMaxDice);
@@ -345,9 +345,11 @@ uint64_t hashTrajectory(const sim::Trajectory& t, uint64_t h = 0xcbf29ce48422232
 
 int cmdSim(const Options& o) {
     const sim::RollSimulator simulator;
-    const std::vector<ShapeId> shapes{ShapeId::D6, ShapeId::D6};
+    const std::vector<ShapeId> shapes = o.dice.empty() ? std::vector<ShapeId>{ShapeId::D6, ShapeId::D6} : o.dice;
 
-    std::array<uint64_t, sim::kD6FaceCount> faceCounts{};
+    // How often each reading (face, or corner on the d4) ended up on top.
+    std::map<ShapeId, std::vector<uint64_t>> topCounts;
+    for (ShapeId s : shapes) topCounts[s].assign(static_cast<std::size_t>(faceCount(s)), 0);
     std::map<std::size_t, uint64_t> hopCounts;
     uint64_t unsettled = 0, notFlat = 0, combined = 0xcbf29ce484222325ull;
     double totalDuration = 0, maxDuration = 0;
@@ -362,13 +364,13 @@ int cmdSim(const Options& o) {
         ++hopCounts[res.hops.size()];
         if (!res.settled) ++unsettled;
         if (!res.allFlat) ++notFlat;
-        for (const auto& tf : res.topFace) ++faceCounts[tf.face];
+        for (std::size_t d = 0; d < shapes.size(); ++d) ++topCounts[shapes[d]][static_cast<std::size_t>(res.top[d].reading)];
         combined = hashTrajectory(res.trajectory, combined);
 
         if (o.verbose) {
             std::printf("roll %4ld: %4zu frames %6.3fs hops %zu%s%s top", r, res.trajectory.frameCount(), duration,
                         res.hops.size(), res.settled ? "" : " TIMEOUT", res.allFlat ? "" : " COCKED");
-            for (const auto& tf : res.topFace) std::printf(" %d(%.4f)", tf.face, tf.cosine);
+            for (const auto& tr : res.top) std::printf(" %d(%.4f)", tr.reading, tr.cosine);
             std::printf(" | hash %016" PRIx64, hashTrajectory(res.trajectory));
             for (std::size_t d = 0; d < res.trajectory.numDice(); ++d) {
                 const sim::Pose& p = res.trajectory.final(d);
@@ -385,9 +387,13 @@ int cmdSim(const Options& o) {
     std::printf("hops per roll:");
     for (const auto& [hops, count] : hopCounts) std::printf("  %zu:%" PRIu64, hops, count);
     std::printf("\nunsettled (timeout): %" PRIu64 "  not flat at end: %" PRIu64 "\n", unsettled, notFlat);
-    std::printf("physical top faces (labels are remapped later):");
-    for (int f = 0; f < sim::kD6FaceCount; ++f) std::printf("  %d:%" PRIu64, f, faceCounts[f]);
-    std::printf("\ntrajectory hash: %016" PRIx64 "\n", combined);
+    for (const auto& [shape, counts] : topCounts) {
+        if (topCounts.size() == 1) std::printf("physical top faces (labels are remapped later):");
+        else std::printf("physical top readings, %s:", shapeName(shape));
+        for (std::size_t f = 0; f < counts.size(); ++f) std::printf("  %zu:%" PRIu64, f, counts[f]);
+        std::printf("\n");
+    }
+    std::printf("trajectory hash: %016" PRIx64 "\n", combined);
     std::fprintf(stderr, "simulated %ld rolls in %.3fs (%.2f ms/roll)\n", o.rolls, elapsed, 1000 * elapsed / o.rolls);
     return 0;
 }

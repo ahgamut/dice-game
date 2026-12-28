@@ -6,16 +6,17 @@
 #include <utility>
 
 #include "dice/core/value.h"
-#include "dice/sim/d6_labels.h"
+#include "dice/sim/labels.h"
 
 namespace dice::app {
 
 namespace {
 
-// Pip count to show for a value rolled on a standard D6.
-int d6Pips(const Value& v) {
+// The face label that shows a rolled value. Standard dice label their faces
+// with their integer values.
+int labelOf(const Value& v) {
     const auto* iv = dynamic_cast<const IntValue*>(&v);
-    if (!iv || iv->get() < 1 || iv->get() > 6) throw std::runtime_error("D6 value must be an integer 1..6");
+    if (!iv) throw std::runtime_error("only integer values can be shown on a die");
     return static_cast<int>(iv->get());
 }
 
@@ -71,13 +72,26 @@ const char* stageName(GameFlow::Stage s) {
 }
 
 GameFlow::GameFlow(const sim::RollConfig& rollConfig)
-    : simulator_(rollConfig), restPoses_(waitingPoses(rollConfig, settings_.dice.size())) {}
+    : simulator_(rollConfig), restPoses_(waitingPoses(rollConfig, shapes())) {}
 
-std::vector<sim::Pose> GameFlow::waitingPoses(const sim::RollConfig& c, std::size_t numDice) {
-    std::vector<sim::Pose> poses(numDice);
-    for (std::size_t i = 0; i < poses.size(); ++i) {
-        const float slot = static_cast<float>(i) - static_cast<float>(numDice - 1) / 2;
-        poses[i].position = {slot * 2.4f, c.dieEdge / 2, c.trayHalfDepth - 1.5f};
+std::vector<ShapeId> GameFlow::shapes() const {
+    std::vector<ShapeId> out;
+    for (const DieSpec& d : settings_.dice) out.push_back(d.shape);
+    return out;
+}
+
+std::vector<sim::Pose> GameFlow::waitingPoses(const sim::RollConfig& c, const std::vector<ShapeId>& shapes) {
+    // The throw's layout: one row, or two from four dice on.
+    const std::size_t n = shapes.size();
+    const std::size_t frontCount = n <= 3 ? n : (n + 1) / 2;
+    const float spacing = n <= 2 ? 2.4f : 2.6f;
+    std::vector<sim::Pose> poses(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const bool back = i >= frontCount;
+        const std::size_t inRow = back ? n - frontCount : frontCount;
+        const float slot = static_cast<float>(back ? i - frontCount : i) - static_cast<float>(inRow - 1) / 2;
+        const float height = sim::shapeGeometry(shapes[i]).restHeight() * c.dieEdge;
+        poses[i].position = {slot * spacing, height, c.trayHalfDepth - (back ? 3.5f : 1.5f)};
     }
     return poses;
 }
@@ -87,10 +101,11 @@ void GameFlow::newMatch(const GameSettings& settings) {
     if (!bot) throw std::invalid_argument("GameFlow: unknown bot '" + settings.bot + "'");
     // The dice stay where the last match left them (where they will land,
     // if it was abandoned mid-roll), unless there are now more or fewer.
+    const std::vector<ShapeId> oldShapes = shapes();
     restPoses_ = landedPoses();
-    if (restPoses_.size() != settings.dice.size()) restPoses_ = waitingPoses(rollConfig(), settings.dice.size());
 
     settings_ = settings;
+    if (shapes() != oldShapes) restPoses_ = waitingPoses(rollConfig(), shapes());
     MatchConfig config;
     config.seed = settings.seed;
     config.targetScore = settings.targetScore;
@@ -131,18 +146,15 @@ void GameFlow::pick(DieIndex die) {
 void GameFlow::roll() {
     if (!canRoll()) throw std::logic_error(std::string("GameFlow::roll in stage ") + stageName(stage_));
     const RollRequest& request = match_->roll();
-    std::vector<int> pips;
-    std::vector<ShapeId> shapes;
-    for (DieIndex d = 0; d < match_->numDice(); ++d) {
-        pips.push_back(d6Pips(*request.valueOfDie[static_cast<std::size_t>(d)]));
-        shapes.push_back(match_->die(d).shape);
-    }
+    std::vector<int> labels;
+    for (const ValuePtr& v : request.valueOfDie) labels.push_back(labelOf(*v));
+    const std::vector<ShapeId> diceShapes = shapes();
     const auto start = std::chrono::steady_clock::now();
-    sim::RollResult result = simulator_.simulate(request.throwSeed, shapes);
+    sim::RollResult result = simulator_.simulate(request.throwSeed, diceShapes);
     simMilliseconds_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    auto labels = sim::d6LabelRotations(result, pips, request.throwSeed);
+    auto rotations = sim::labelRotations(result, diceShapes, labels, request.throwSeed);
     liftFrom_ = dicePoses();
-    playback_ = sim::RollPlayback(std::move(result), std::move(labels));
+    playback_ = sim::RollPlayback(std::move(result), std::move(rotations));
     enter(Stage::Lifting);
 }
 

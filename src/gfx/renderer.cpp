@@ -7,7 +7,7 @@
 #include <glm/gtc/type_ptr.hpp>
 
 #include "dice/gfx/pip_atlas.h"
-#include "dice/sim/d6_labels.h"
+#include "dice/sim/shapes.h"
 
 namespace dice::gfx {
 
@@ -414,9 +414,10 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
 
     // Mesh face f shows its base label; the label rotation in each die's
     // pose decides which of those faces ends up on top.
-    GLint cells[sim::kD6FaceCount];
-    for (int f = 0; f < sim::kD6FaceCount; ++f) cells[f] = sim::d6BaseLabel(f) - 1;
-    glUniform1iv(u_.faceLabel, sim::kD6FaceCount, cells);
+    const std::vector<int>& labels = sim::shapeGeometry(ShapeId::D6).baseLabels;
+    GLint cells[6];
+    for (int f = 0; f < 6; ++f) cells[f] = labels[static_cast<std::size_t>(f)] - 1;
+    glUniform1iv(u_.faceLabel, 6, cells);
     glUniform1i(u_.useLabels, 1);
     glUniform1i(u_.creaseAo, 0);
     for (std::size_t i = 0; i < dice.size(); ++i) {
