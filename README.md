@@ -37,10 +37,13 @@ and has a debug section (gravity, trajectory overlay, GL info).
 
 - **The random number generator decides every value; physics is only the
   animation.** A roll first samples every die's value and a throw seed. Jolt
-  Physics then pre-simulates the throw. During playback each die's labels
+  Physics then pre-simulates the roll: each die gets a random kick from where
+  it lies on the table and tumbles to a new spot. During playback each die's labels
   are rotated by one of its shape's symmetries (12 for a d4, 24 for a d6 or
   d8, 10 for a d10, 60 for a d12 or d20), so the sampled value is on the face
-  that physically landed up (on a d4, the corner pointing up). Dice that come
+  that physically landed up (on a d4, the corner pointing up). A die keeps
+  its old labels until it is tumbling, then switches to the new ones, so the
+  numbers never visibly jump. Dice that come
   to rest leaning on a wall or another die get a small "magic hop" inside the
   same simulation.
 - **Everything is reproducible from a seed.** The RNG is xoshiro256\*\*
@@ -131,14 +134,16 @@ The canvas fills the window and renders at the display's pixel density.
 ```
 dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]
 dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]
-dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--verbose]   (in every build with Jolt: not cli/web-cli)
+dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--chain] [--verbose]   (in every build with Jolt: not cli/web-cli)
 ```
 
 `NAME` is `human` or a registered bot (`greedy`, `random`), and
 `--interactive` makes player 0 human. `LIST` is the dice on the table, such as
 `d6,d20,d4` (2 to 6 dice; the default is a red and a blue d6). `play` prints one line per turn,
 `stats` checks the value distributions and win rates over many games, and
-`sim` runs physics rolls and prints a combined trajectory hash. Under
+`sim` runs physics rolls and prints a combined trajectory hash: thrown from
+the hand, or with `--chain` the way the game rolls (each roll kicks the dice
+from where the last one left them). Under
 Emscripten, run them as `node build/web-cli/dice_cli.js ...`.
 
 ## Tests
@@ -160,7 +165,7 @@ build/cli/dice_cli stats --seed 7 --games 20000 > native.txt
 node build/web-cli/dice_cli.js stats --seed 7 --games 20000 > web.txt
 cmp native.txt web.txt
 
-# Physics trajectories
+# Physics trajectories (also with --chain, as the game rolls)
 build/sim/dice_cli sim --rolls 3000 | tail -1
 node build/web-sim/dice_cli.js sim --rolls 3000 | tail -1   # same hash
 ```

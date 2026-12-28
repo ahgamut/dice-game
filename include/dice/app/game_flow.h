@@ -31,7 +31,6 @@ struct GameSettings {
 // Pacing of everything that isn't physics. All in wall-clock seconds.
 struct FlowTiming {
     float botThinkSeconds = 0.9f;
-    float liftSeconds = 0.35f;        // dice are scooped from where they lie into the throw
     float revealDelaySeconds = 0.25f; // pause after the dice settle, before scoring
     float scoreCountSeconds = 0.7f;   // displayed scores count up to the new totals
 };
@@ -39,8 +38,9 @@ struct FlowTiming {
 // Runs a match between the human (player 0) and a bot (player 1) at the pace
 // of the screen: bot thinking time, the roll animation, the reveal and the
 // score count-up. Between rolls (and matches) the dice stay where they
-// landed. Owns the rules (Match), the bot and the roll simulator; has no GUI
-// or GL dependencies. The front end calls update() every frame,
+// landed, and each roll starts from there (RollSimulator::simulateFrom).
+// Owns the rules (Match), the bot and the roll simulator; has no GUI or GL
+// dependencies. The front end calls update() every frame,
 // draws dicePoses(), and calls the actions when their can*() is true (they
 // throw std::logic_error otherwise).
 class GameFlow {
@@ -49,8 +49,7 @@ public:
         BotThinking, // the bot's pick (first or second); it "deliberates"
         HumanPick,   // the human's pick (first or second)
         ReadyToRoll, // dice assigned, waiting for roll()
-        Lifting,     // dice move from where they lie to the throw start
-        Rolling,     // pre-simulated roll playing back
+        Rolling,     // pre-simulated roll playing back, from where the dice lay
         Settling,    // dice at rest; values shown after a short pause
         Revealed,    // scores applied, no winner yet
         GameOver,
@@ -110,8 +109,15 @@ private:
     // After a pick: the next picker's stage, or ReadyToRoll.
     void enterPickOrRoll();
     std::vector<ShapeId> shapes() const;
+    // A die lying on the table: its physical pose and the label rotation
+    // its mesh currently shows (drawn as physical * labels).
+    struct RestingDie {
+        sim::Pose physical;
+        sim::Quatf labels;
+    };
     // Where the dice come to rest after the current roll (or still rest).
-    std::vector<sim::Pose> landedPoses() const;
+    std::vector<RestingDie> landedDice() const;
+    static std::vector<RestingDie> waitingDice(const sim::RollConfig& config, const std::vector<ShapeId>& shapes);
 
     sim::RollSimulator simulator_;
     GameSettings settings_;
@@ -124,8 +130,7 @@ private:
 
     sim::RollPlayback playback_;
     double simMilliseconds_ = 0;
-    std::vector<sim::Pose> restPoses_; // between rolls
-    std::vector<sim::Pose> liftFrom_;  // poses when roll() was called
+    std::vector<RestingDie> rest_; // between rolls
     std::array<double, kNumPlayers> scoreFrom_{};
     float scoreTime_ = 0; // since the last reveal
 };

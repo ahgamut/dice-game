@@ -114,8 +114,12 @@ void testDeterministic() {
 // Many rolls: every one settles flat on the floor, and no die ever leaves the
 // tray or sinks through the floor (no tunneling). A die's center stays at
 // least its inradius (face flush) from the floor, walls and ceiling.
-void checkManyRolls(const std::vector<ShapeId>& shapes, int rolls, uint64_t seedBase) {
+// `chained`: each roll starts where the last one ended (simulateFrom, as in
+// the game), from the resting layout; otherwise every roll is a throw.
+void checkManyRolls(const std::vector<ShapeId>& shapes, int rolls, uint64_t seedBase, bool chained = false) {
     const RollSimulator sim;
+    std::vector<Pose> start = restingLayout(sim.config(), shapes);
+    double travel = 0;
     const RollConfig& c = sim.config();
     const float slack = 0.01f; // tolerated penetration into walls and ceiling
     // Hard landings (and dice landing on dice) can briefly sink a die into
@@ -127,8 +131,18 @@ void checkManyRolls(const std::vector<ShapeId>& shapes, int rolls, uint64_t seed
     double totalDuration = 0;
     for (int r = 0; r < rolls; ++r) {
         const uint64_t seed = deriveSeed(seedBase, stream::kThrow, static_cast<uint64_t>(r));
-        const RollResult res = sim.simulate(seed, shapes);
+        const RollResult res = chained ? sim.simulateFrom(seed, shapes, start) : sim.simulate(seed, shapes);
         const Trajectory& t = res.trajectory;
+        if (chained) {
+            // Frame 0 is exactly where the dice lay.
+            bool exact = true;
+            for (std::size_t d = 0; d < shapes.size(); ++d) {
+                exact = exact && samePose(t.at(0, d), start[d]);
+                travel += std::hypot(t.final(d).position.x - start[d].position.x, t.final(d).position.z - start[d].position.z);
+                start[d] = t.final(d);
+            }
+            CHECK(exact);
+        }
         CHECK(res.settled);
         CHECK(res.allFlat);
         CHECK(res.top.size() == shapes.size());
@@ -170,10 +184,58 @@ void checkManyRolls(const std::vector<ShapeId>& shapes, int rolls, uint64_t seed
     }
     std::string names;
     for (ShapeId s : shapes) names += std::string(names.empty() ? "" : ",") + shapeName(s);
-    std::printf("  %-22s %d rolls, mean %.3fs, %d hops\n", names.c_str(), rolls, totalDuration / rolls, hopsTotal);
+    std::printf("  %-22s %d rolls, mean %.3fs, %d hops", names.c_str(), rolls, totalDuration / rolls, hopsTotal);
+    if (chained) {
+        // The dice really move to a new spot on the tray.
+        const double meanTravel = travel / (rolls * static_cast<double>(shapes.size()));
+        CHECK(meanTravel > 1.5);
+        std::printf(", mean travel %.2f", meanTravel);
+    }
+    std::printf("\n");
 }
 
 void testManyRolls() { checkManyRolls(kTwoD6, 300, 42); }
+
+void testRollsFromRest() {
+    using S = ShapeId;
+    checkManyRolls(kTwoD6, 150, 21, true);
+    checkManyRolls({S::D4, S::D20}, 80, 22, true);
+    checkManyRolls({S::D20, S::D12, S::D10, S::D8, S::D6, S::D4}, 60, 23, true);
+
+    // Deterministic, and a different seed rolls differently.
+    const RollSimulator sim;
+    const std::vector<ShapeId> shapes{S::D8, S::D12, S::D6};
+    const std::vector<Pose> start = restingLayout(sim.config(), shapes);
+    const RollResult a = sim.simulateFrom(9, shapes, start), b = sim.simulateFrom(9, shapes, start);
+    bool same = a.trajectory.frameCount() == b.trajectory.frameCount();
+    for (std::size_t f = 0; same && f < a.trajectory.frameCount(); ++f)
+        for (std::size_t d = 0; d < shapes.size(); ++d) same = same && samePose(a.trajectory.at(f, d), b.trajectory.at(f, d));
+    CHECK(same);
+    CHECK(!samePose(sim.simulateFrom(10, shapes, start).trajectory.final(0), a.trajectory.final(0)));
+    bool threw = false;
+    try {
+        sim.simulateFrom(9, shapes, {start[0]});
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+// Label swaps happen mid-tumble: once a die has turned 120 degrees.
+void testRelabelTime() {
+    const RollSimulator sim;
+    const std::vector<Pose> start = restingLayout(sim.config(), kTwoD6);
+    for (uint64_t seed = 0; seed < 20; ++seed) {
+        const RollResult res = sim.simulateFrom(seed, kTwoD6, start);
+        for (std::size_t d = 0; d < 2; ++d) {
+            const float t = relabelTime(res.trajectory, d);
+            CHECK(t > 0 && t < res.trajectory.duration());
+            const Quatf& q0 = res.trajectory.at(0, d).orientation;
+            const Quatf q = res.trajectory.sample(t, d).orientation;
+            CHECK(std::fabs(q0.x * q.x + q0.y * q.y + q0.z * q.z + q0.w * q.w) <= std::cos(1.05f) + 1e-4f);
+        }
+    }
+}
 
 void testManyRollsAllShapes() {
     using S = ShapeId;
@@ -417,6 +479,8 @@ int main() {
         {"deterministic replay", testDeterministic},
         {"many rolls settle in tray", testManyRolls},
         {"all shapes settle in tray", testManyRollsAllShapes},
+        {"rolls from rest", testRollsFromRest},
+        {"relabel time", testRelabelTime},
         {"magic hop", testMagicHop},
         {"playback shows values", testPlaybackShowsValues},
     };

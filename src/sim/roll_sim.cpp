@@ -32,6 +32,14 @@ constexpr JPH::uint kNumBroadPhaseLayers = 2;
 constexpr float kWallThickness = 1.0f;
 constexpr float kStaticConvexRadius = 0.05f;
 constexpr float kMaxAngularVelocity = 150.0f;
+
+// The kick a resting die gets in simulateFrom: ranges for the sideways and
+// upward speed and the spin, and how strongly the direction is pulled away
+// from the walls (1 = by up to a unit vector at a wall).
+constexpr float kKickSideways[2] = {8.0f, 15.0f};
+constexpr float kKickUp[2] = {17.0f, 24.0f};
+constexpr float kKickSpin[2] = {20.0f, 40.0f};
+constexpr float kWallPull = 1.2f;
 constexpr std::size_t kTempAllocatorBytes = 2 * 1024 * 1024;
 
 void ensureJoltInitialized() {
@@ -112,7 +120,33 @@ Pose toPose(JPH::RVec3Arg p, JPH::QuatArg q) {
 
 RollSimulator::RollSimulator(RollConfig config) : config_(config) { ensureJoltInitialized(); }
 
+std::vector<Pose> restingLayout(const RollConfig& c, const std::vector<ShapeId>& shapes) {
+    const std::size_t n = shapes.size();
+    const std::size_t frontCount = n <= 3 ? n : (n + 1) / 2;
+    const float spacing = n <= 2 ? 2.4f : 2.6f;
+    std::vector<Pose> poses(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const bool back = i >= frontCount;
+        const std::size_t inRow = back ? n - frontCount : frontCount;
+        const float slot = static_cast<float>(back ? i - frontCount : i) - static_cast<float>(inRow - 1) / 2;
+        const float height = shapeGeometry(shapes[i]).restHeight() * c.dieEdge;
+        poses[i].position = {slot * spacing, height, c.trayHalfDepth - (back ? 3.5f : 1.5f)};
+    }
+    return poses;
+}
+
 RollResult RollSimulator::simulate(uint64_t throwSeed, const std::vector<ShapeId>& shapes) const {
+    return run(throwSeed, shapes, nullptr);
+}
+
+RollResult RollSimulator::simulateFrom(uint64_t throwSeed, const std::vector<ShapeId>& shapes,
+                                       const std::vector<Pose>& start) const {
+    if (start.size() != shapes.size()) throw std::invalid_argument("simulateFrom: one start pose per die");
+    return run(throwSeed, shapes, &start);
+}
+
+RollResult RollSimulator::run(uint64_t throwSeed, const std::vector<ShapeId>& shapes,
+                              const std::vector<Pose>* start) const {
     const RollConfig& c = config_;
     const std::size_t numDice = shapes.size();
 
@@ -179,28 +213,56 @@ RollResult RollSimulator::simulate(uint64_t throwSeed, const std::vector<ShapeId
         shapeOf.push_back(hull.Get());
     }
 
-    // Throw: dice start near the player's edge and are flung toward the far
-    // wall with random spread, spin and orientation.
     Rng rng(throwSeed);
     std::vector<JPH::BodyID> dice;
     for (std::size_t i = 0; i < numDice; ++i) {
-        const Spot spot = spawnSpot(i, numDice, d);
-        const float px = spot.x + uniformf(rng, -spot.jitter, spot.jitter);
-        const float py = uniformf(rng, spot.yLo, spot.yHi);
-        const float pz = spot.z + uniformf(rng, -spot.jitter, spot.jitter);
-        const JPH::Quat rotation = randomRotation(rng);
-        const float vx = uniformf(rng, -4.0f, 4.0f);
-        const float vy = uniformf(rng, -1.0f, 3.0f);
-        const float vz = -uniformf(rng, 14.0f, 22.0f);
-        const JPH::Vec3 spin = randomVector(rng, 15.0f, 40.0f);
+        JPH::RVec3 position;
+        JPH::Quat rotation;
+        JPH::Vec3 velocity, spin;
+        if (!start) {
+            // Throw: dice start near the player's edge and are flung toward
+            // the far wall with random spread, spin and orientation.
+            const Spot spot = spawnSpot(i, numDice, d);
+            const float px = spot.x + uniformf(rng, -spot.jitter, spot.jitter);
+            const float py = uniformf(rng, spot.yLo, spot.yHi);
+            const float pz = spot.z + uniformf(rng, -spot.jitter, spot.jitter);
+            rotation = randomRotation(rng);
+            const float vx = uniformf(rng, -4.0f, 4.0f);
+            const float vy = uniformf(rng, -1.0f, 3.0f);
+            const float vz = -uniformf(rng, 14.0f, 22.0f);
+            spin = randomVector(rng, 15.0f, 40.0f);
+            position = JPH::RVec3(px, py, pz);
+            velocity = JPH::Vec3(vx, vy, vz);
+        } else {
+            // Kick from the floor: up, sideways in a random direction pulled
+            // away from nearby walls (so the die travels across the tray),
+            // and a spin.
+            const Pose& p = (*start)[i];
+            position = JPH::RVec3(p.position.x, p.position.y, p.position.z);
+            rotation = JPH::Quat(p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w);
+            const JPH::Vec3 random = randomUnitVector(rng);
+            const float speed = uniformf(rng, kKickSideways[0], kKickSideways[1]);
+            const float up = uniformf(rng, kKickUp[0], kKickUp[1]);
+            spin = randomVector(rng, kKickSpin[0], kKickSpin[1]);
+            float dx = random.GetX() - kWallPull * p.position.x / w;
+            float dz = random.GetZ() - kWallPull * p.position.z / d;
+            const float len = std::sqrt(dx * dx + dz * dz);
+            if (len > 1e-3f) {
+                dx /= len;
+                dz /= len;
+            } else {
+                dx = 0;
+                dz = -1;
+            }
+            velocity = JPH::Vec3(dx * speed, up, dz * speed);
+        }
 
-        JPH::BodyCreationSettings s(shapeOf[i], JPH::RVec3(px, py, pz), rotation, JPH::EMotionType::Dynamic,
-                                    kMovingLayer);
+        JPH::BodyCreationSettings s(shapeOf[i], position, rotation, JPH::EMotionType::Dynamic, kMovingLayer);
         s.mMotionQuality = JPH::EMotionQuality::LinearCast;
         s.mFriction = c.dieFriction;
         s.mRestitution = c.dieRestitution;
         s.mMaxAngularVelocity = kMaxAngularVelocity;
-        s.mLinearVelocity = JPH::Vec3(vx, vy, vz);
+        s.mLinearVelocity = velocity;
         s.mAngularVelocity = spin;
         const JPH::BodyID id = bodies.CreateAndAddBody(s, JPH::EActivation::Activate);
         dice.push_back(id);

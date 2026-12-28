@@ -281,18 +281,26 @@ void testRollPacingAndScores() {
 
     f.pick(0);
     f.roll();
-    CHECK(f.stage() == Stage::Lifting);
-    CHECK(!f.playback().empty());
-    // The lift starts where the dice wait and ends at the throw's first frame.
-    bool liftStart = true, liftEnd = true;
-    for (std::size_t d = 0; d < 2; ++d) liftStart = liftStart && nearPose(f.dicePoses()[d], waiting[d]);
-    f.update(f.timing.liftSeconds - 1e-4f);
-    for (std::size_t d = 0; d < 2; ++d)
-        liftEnd = liftEnd && nearPose(f.dicePoses()[d], f.playback().visualPoseAt(0, d), 1e-2f);
-    CHECK(liftStart);
-    CHECK(liftEnd);
-    f.update(2e-4f);
     CHECK(f.stage() == Stage::Rolling);
+    CHECK(!f.playback().empty());
+    // The roll starts exactly where the dice lie, numbers included, and each
+    // die switches to its new labels only once it has turned well over
+    // (mid-tumble), never at the start.
+    bool fromRest = true, swapMidTumble = true, travelled = false;
+    const sim::Trajectory& traj = f.playback().roll().trajectory;
+    for (std::size_t d = 0; d < 2; ++d) {
+        fromRest = fromRest && nearPose(f.dicePoses()[d], waiting[d], 1e-6f);
+        const float swap = f.playback().swapTime(d);
+        const sim::Quatf& q0 = traj.at(0, d).orientation;
+        const sim::Quatf q = traj.sample(swap, d).orientation;
+        const float turned = 2 * std::acos(std::fmin(1.0f, std::fabs(q0.x * q.x + q0.y * q.y + q0.z * q.z + q0.w * q.w)));
+        swapMidTumble = swapMidTumble && swap > 0 && (turned > 2.0f || swap == traj.duration() / 2);
+        const sim::Vec3f a = traj.at(0, d).position, b = traj.final(d).position;
+        travelled = travelled || std::hypot(b.x - a.x, b.z - a.z) > 1.0f;
+    }
+    CHECK(fromRest);
+    CHECK(swapMidTumble);
+    CHECK(travelled);
 
     // Playback runs at playbackSpeed: the roll lasts duration / speed.
     const float wall = f.playback().roll().trajectory.duration() / f.playbackSpeed;
@@ -320,8 +328,8 @@ void testRollPacingAndScores() {
     f.update(kFrame);
     CHECK(f.displayedScore(kHuman) == total);
 
-    // Next turn: the dice stay where they landed until the next roll scoops
-    // them up from there.
+    // Next turn: the dice stay where they landed, and the next roll starts
+    // from there.
     CHECK(f.canNextTurn());
     if (!f.canNextTurn()) return;
     const std::vector<sim::Pose> landed = f.dicePoses();
@@ -339,14 +347,14 @@ void testRollPacingAndScores() {
     if (!runUntilInput(f) || !f.canRoll()) return;
     CHECK(atLanded());
     f.roll();
-    CHECK(atLanded()); // lift starts where they lay
+    CHECK(atLanded()); // the roll starts where they lay, numbers included
 
     // Abandoning mid-roll for a new match: the dice rest where that roll
     // would have landed.
     std::vector<sim::Pose> willLand;
     for (std::size_t d = 0; d < 2; ++d)
         willLand.push_back(f.playback().visualPoseAt(f.playback().roll().trajectory.duration(), d));
-    f.update(f.timing.liftSeconds + 0.1f);
+    f.update(0.1f);
     CHECK(f.stage() == Stage::Rolling);
     f.newMatch(s);
     bool kept = true;

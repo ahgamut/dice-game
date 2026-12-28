@@ -401,7 +401,6 @@ void showActionPanel(AppState& s) {
         if (primaryButton("Roll  [Space]") || confirm) s.flow.roll();
         break;
     }
-    case Stage::Lifting:
     case Stage::Rolling:
     case Stage::Settling:
         bigText("Rolling...");

@@ -25,36 +25,6 @@ float smoothstep01(float t) {
     return t * t * (3 - 2 * t);
 }
 
-sim::Quatf slerp(const sim::Quatf& a, sim::Quatf b, float t) {
-    float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-    if (d < 0) {
-        b = {-b.x, -b.y, -b.z, -b.w};
-        d = -d;
-    }
-    float wa = 1 - t, wb = t;
-    if (d < 0.9995f) {
-        const float angle = std::acos(d);
-        const float s = std::sin(angle);
-        wa = std::sin((1 - t) * angle) / s;
-        wb = std::sin(t * angle) / s;
-    }
-    sim::Quatf q{wa * a.x + wb * b.x, wa * a.y + wb * b.y, wa * a.z + wb * b.z, wa * a.w + wb * b.w};
-    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-    return {q.x / n, q.y / n, q.z / n, q.w / n};
-}
-
-// Eased move from a to b; `arc` lifts the midpoint so a die hops rather than
-// sliding through the other one.
-sim::Pose blend(const sim::Pose& a, const sim::Pose& b, float t, float arc) {
-    const float e = smoothstep01(t);
-    sim::Pose p;
-    p.position = {a.position.x + (b.position.x - a.position.x) * e,
-                  a.position.y + (b.position.y - a.position.y) * e + arc * 4 * e * (1 - e),
-                  a.position.z + (b.position.z - a.position.z) * e};
-    p.orientation = slerp(a.orientation, b.orientation, e);
-    return p;
-}
-
 } // namespace
 
 const char* stageName(GameFlow::Stage s) {
@@ -62,7 +32,6 @@ const char* stageName(GameFlow::Stage s) {
     case GameFlow::Stage::BotThinking: return "BotThinking";
     case GameFlow::Stage::HumanPick: return "HumanPick";
     case GameFlow::Stage::ReadyToRoll: return "ReadyToRoll";
-    case GameFlow::Stage::Lifting: return "Lifting";
     case GameFlow::Stage::Rolling: return "Rolling";
     case GameFlow::Stage::Settling: return "Settling";
     case GameFlow::Stage::Revealed: return "Revealed";
@@ -72,7 +41,7 @@ const char* stageName(GameFlow::Stage s) {
 }
 
 GameFlow::GameFlow(const sim::RollConfig& rollConfig)
-    : simulator_(rollConfig), restPoses_(waitingPoses(rollConfig, shapes())) {}
+    : simulator_(rollConfig), rest_(waitingDice(rollConfig, shapes())) {}
 
 std::vector<ShapeId> GameFlow::shapes() const {
     std::vector<ShapeId> out;
@@ -81,19 +50,13 @@ std::vector<ShapeId> GameFlow::shapes() const {
 }
 
 std::vector<sim::Pose> GameFlow::waitingPoses(const sim::RollConfig& c, const std::vector<ShapeId>& shapes) {
-    // The throw's layout: one row, or two from four dice on.
-    const std::size_t n = shapes.size();
-    const std::size_t frontCount = n <= 3 ? n : (n + 1) / 2;
-    const float spacing = n <= 2 ? 2.4f : 2.6f;
-    std::vector<sim::Pose> poses(n);
-    for (std::size_t i = 0; i < n; ++i) {
-        const bool back = i >= frontCount;
-        const std::size_t inRow = back ? n - frontCount : frontCount;
-        const float slot = static_cast<float>(back ? i - frontCount : i) - static_cast<float>(inRow - 1) / 2;
-        const float height = sim::shapeGeometry(shapes[i]).restHeight() * c.dieEdge;
-        poses[i].position = {slot * spacing, height, c.trayHalfDepth - (back ? 3.5f : 1.5f)};
-    }
-    return poses;
+    return sim::restingLayout(c, shapes);
+}
+
+std::vector<GameFlow::RestingDie> GameFlow::waitingDice(const sim::RollConfig& c, const std::vector<ShapeId>& shapes) {
+    std::vector<RestingDie> dice;
+    for (const sim::Pose& p : sim::restingLayout(c, shapes)) dice.push_back({p, sim::Quatf{}});
+    return dice;
 }
 
 void GameFlow::newMatch(const GameSettings& settings) {
@@ -102,10 +65,10 @@ void GameFlow::newMatch(const GameSettings& settings) {
     // The dice stay where the last match left them (where they will land,
     // if it was abandoned mid-roll), unless there are now more or fewer.
     const std::vector<ShapeId> oldShapes = shapes();
-    restPoses_ = landedPoses();
+    rest_ = landedDice();
 
     settings_ = settings;
-    if (shapes() != oldShapes) restPoses_ = waitingPoses(rollConfig(), shapes());
+    if (shapes() != oldShapes) rest_ = waitingDice(rollConfig(), shapes());
     MatchConfig config;
     config.seed = settings.seed;
     config.targetScore = settings.targetScore;
@@ -149,18 +112,27 @@ void GameFlow::roll() {
     std::vector<int> labels;
     for (const ValuePtr& v : request.valueOfDie) labels.push_back(labelOf(*v));
     const std::vector<ShapeId> diceShapes = shapes();
-    const auto start = std::chrono::steady_clock::now();
-    sim::RollResult result = simulator_.simulate(request.throwSeed, diceShapes);
-    simMilliseconds_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    // The dice roll on from where they lie, showing their current labels
+    // until each is tumbling fast enough to switch to the new ones unseen.
+    std::vector<sim::Pose> start;
+    std::vector<sim::Quatf> startLabels;
+    for (const RestingDie& d : rest_) {
+        start.push_back(d.physical);
+        startLabels.push_back(d.labels);
+    }
+    const auto clock = std::chrono::steady_clock::now();
+    sim::RollResult result = simulator_.simulateFrom(request.throwSeed, diceShapes, start);
+    simMilliseconds_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - clock).count();
     auto rotations = sim::labelRotations(result, diceShapes, labels, request.throwSeed);
-    liftFrom_ = dicePoses();
-    playback_ = sim::RollPlayback(std::move(result), std::move(rotations));
-    enter(Stage::Lifting);
+    std::vector<float> swapTimes;
+    for (std::size_t i = 0; i < diceShapes.size(); ++i) swapTimes.push_back(sim::relabelTime(result.trajectory, i));
+    playback_ = sim::RollPlayback(std::move(result), std::move(rotations), std::move(startLabels), std::move(swapTimes));
+    enter(Stage::Rolling);
 }
 
 void GameFlow::nextTurn() {
     if (!canNextTurn()) throw std::logic_error(std::string("GameFlow::nextTurn in stage ") + stageName(stage_));
-    restPoses_ = landedPoses();
+    rest_ = landedDice();
     match_->nextTurn();
     startTurn();
 }
@@ -177,9 +149,6 @@ void GameFlow::update(float seconds) {
             match_->pick(kBotPlayer, bot_->choose(*match_, kBotPlayer, botRng_));
             enterPickOrRoll();
         }
-        break;
-    case Stage::Lifting:
-        if (stageTime_ >= timing.liftSeconds) enter(Stage::Rolling);
         break;
     case Stage::Rolling:
         playback_.advance(seconds * playbackSpeed);
@@ -208,7 +177,6 @@ bool GameFlow::dieInPlay(DieIndex die) const {
     case Stage::HumanPick:
         return true;
     case Stage::ReadyToRoll:
-    case Stage::Lifting:
     case Stage::Rolling:
     case Stage::Settling:
     case Stage::Revealed:
@@ -225,42 +193,28 @@ double GameFlow::displayedScore(PlayerIndex p) const {
     return scoreFrom_[p] + (match_->score(p) - scoreFrom_[p]) * smoothstep01(t);
 }
 
-std::vector<sim::Pose> GameFlow::landedPoses() const {
-    const bool rolled = stage_ == Stage::Lifting || stage_ == Stage::Rolling || stage_ == Stage::Settling ||
-                        stage_ == Stage::Revealed || stage_ == Stage::GameOver;
-    if (!match_ || !rolled || playback_.empty()) return restPoses_;
-    std::vector<sim::Pose> poses(playback_.numDice());
-    const float end = playback_.roll().trajectory.duration();
-    for (std::size_t i = 0; i < poses.size(); ++i) poses[i] = playback_.visualPoseAt(end, i);
-    return poses;
+std::vector<GameFlow::RestingDie> GameFlow::landedDice() const {
+    const bool rolled = stage_ == Stage::Rolling || stage_ == Stage::Settling || stage_ == Stage::Revealed ||
+                        stage_ == Stage::GameOver;
+    if (!match_ || !rolled || playback_.empty()) return rest_;
+    std::vector<RestingDie> dice;
+    for (std::size_t i = 0; i < playback_.numDice(); ++i)
+        dice.push_back({playback_.roll().trajectory.final(i), playback_.finalLabels(i)});
+    return dice;
 }
 
 std::vector<sim::Pose> GameFlow::dicePoses() const {
-    if (!match_) return restPoses_;
-    std::vector<sim::Pose> poses(static_cast<std::size_t>(match_->numDice()));
-    switch (stage_) {
-    case Stage::BotThinking:
-    case Stage::HumanPick:
-    case Stage::ReadyToRoll:
-        return restPoses_;
-    case Stage::Lifting: {
-        // Scooped up along an arc that grows with the distance, so a die
-        // doesn't slide through the other one on its way to the throw.
-        const float t = timing.liftSeconds > 0 ? stageTime_ / timing.liftSeconds : 1;
-        for (std::size_t i = 0; i < poses.size(); ++i) {
-            const sim::Pose& from = i < liftFrom_.size() ? liftFrom_[i] : restPoses_[i];
-            const sim::Pose to = playback_.visualPoseAt(0, i);
-            const float dist = std::hypot(to.position.x - from.position.x, to.position.z - from.position.z);
-            poses[i] = blend(from, to, t, std::fmin(1.5f, 0.2f * dist));
-        }
-        break;
+    std::vector<sim::Pose> poses;
+    const bool rolling = match_ && (stage_ == Stage::Rolling || stage_ == Stage::Settling ||
+                                    stage_ == Stage::Revealed || stage_ == Stage::GameOver);
+    if (rolling) {
+        for (std::size_t i = 0; i < playback_.numDice(); ++i) poses.push_back(playback_.visualPose(i));
+        return poses;
     }
-    case Stage::Rolling:
-    case Stage::Settling:
-    case Stage::Revealed:
-    case Stage::GameOver:
-        for (std::size_t i = 0; i < poses.size(); ++i) poses[i] = playback_.visualPose(i);
-        break;
+    for (const RestingDie& d : rest_) {
+        sim::Pose p = d.physical;
+        p.orientation = p.orientation * d.labels;
+        poses.push_back(p);
     }
     return poses;
 }

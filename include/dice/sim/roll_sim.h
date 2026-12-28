@@ -69,12 +69,28 @@ class RollSimulator {
 public:
     explicit RollSimulator(RollConfig config = {});
 
+    // A throw from the hand: the dice start in the air near the player's
+    // edge and are flung toward the far wall.
     RollResult simulate(uint64_t throwSeed, const std::vector<ShapeId>& shapes) const;
+
+    // A roll of dice lying on the floor at `start` (their physical poses,
+    // e.g. where the last roll left them): each gets a random kick from the
+    // floor (up, sideways away from nearby walls, and a spin) and rolls on
+    // from there. Frame 0 of the trajectory is exactly `start`.
+    RollResult simulateFrom(uint64_t throwSeed, const std::vector<ShapeId>& shapes,
+                            const std::vector<Pose>& start) const;
 
     const RollConfig& config() const { return config_; }
 
 private:
+    RollResult run(uint64_t throwSeed, const std::vector<ShapeId>& shapes, const std::vector<Pose>* start) const;
+
     RollConfig config_;
 };
+
+// Dice of these shapes lying flat (identity orientation) in a row near the
+// player's edge, two rows from four dice on: where they wait before the
+// first roll of a game.
+std::vector<Pose> restingLayout(const RollConfig& config, const std::vector<ShapeId>& shapes);
 
 } // namespace dice::sim

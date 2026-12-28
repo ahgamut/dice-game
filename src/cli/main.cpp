@@ -2,10 +2,12 @@
 //
 //   dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]
 //   dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]
-//   dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--verbose]   (when built with dice_sim)
+//   dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--chain] [--verbose]   (when built with dice_sim)
 //
 // NAME is "human" or a registered bot name. LIST is the dice on the table,
-// e.g. "d6,d20,d4" (2..6 dice; default: a red and a blue d6). Output for a
+// e.g. "d6,d20,d4" (2..6 dice; default: a red and a blue d6). sim throws
+// every roll from the hand; with --chain each roll starts where the last one
+// left the dice, as in the game. Output for a
 // given seed is meant to be byte-identical across platforms (native vs
 // emscripten/node).
 
@@ -48,6 +50,7 @@ struct Options {
     long games = 10000;
     long rolls = 200;
     bool verbose = false;
+    bool chain = false;
     std::vector<ShapeId> dice; // empty: the classic red and blue d6
 };
 
@@ -57,7 +60,7 @@ struct Options {
                  "usage:\n"
                  "  dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]\n"
                  "  dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]\n"
-                 "  dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--verbose]\n"
+                 "  dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--chain] [--verbose]\n"
                  "LIST is %d..%d comma-separated shapes (d4 d6 d8 d10 d12 d20), default d6,d6.\n"
                  "NAME is 'human' or one of:",
                  kMinDice, kMaxDice);
@@ -104,6 +107,7 @@ Options parseArgs(int argc, char** argv) {
             else if (arg == "--games") o.games = std::stol(value());
             else if (arg == "--rolls") o.rolls = std::stol(value());
             else if (arg == "--verbose") o.verbose = true;
+            else if (arg == "--chain") o.chain = true;
             else if (arg == "--dice") o.dice = parseDiceList(value());
             else if (arg == "--interactive") o.p0 = "human";
             else if (arg == "-h" || arg == "--help") usage();
@@ -354,10 +358,16 @@ int cmdSim(const Options& o) {
     uint64_t unsettled = 0, notFlat = 0, combined = 0xcbf29ce484222325ull;
     double totalDuration = 0, maxDuration = 0;
 
+    // --chain: the dice start on the table and every roll starts where the
+    // previous one left them.
+    std::vector<sim::Pose> resting = sim::restingLayout(simulator.config(), shapes);
     const auto start = std::chrono::steady_clock::now();
     for (long r = 0; r < o.rolls; ++r) {
         const uint64_t throwSeed = deriveSeed(o.seed, stream::kThrow, static_cast<uint64_t>(r));
-        const sim::RollResult res = simulator.simulate(throwSeed, shapes);
+        const sim::RollResult res =
+            o.chain ? simulator.simulateFrom(throwSeed, shapes, resting) : simulator.simulate(throwSeed, shapes);
+        if (o.chain)
+            for (std::size_t d = 0; d < shapes.size(); ++d) resting[d] = res.trajectory.final(d);
         const double duration = res.trajectory.duration();
         totalDuration += duration;
         if (duration > maxDuration) maxDuration = duration;
@@ -382,7 +392,7 @@ int cmdSim(const Options& o) {
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 
-    std::printf("sim seed=%" PRIu64 " rolls=%ld\n", o.seed, o.rolls);
+    std::printf("sim seed=%" PRIu64 " rolls=%ld%s\n", o.seed, o.rolls, o.chain ? " chained" : "");
     std::printf("roll duration: mean %.3fs  max %.3fs\n", totalDuration / o.rolls, maxDuration);
     std::printf("hops per roll:");
     for (const auto& [hops, count] : hopCounts) std::printf("  %zu:%" PRIu64, hops, count);
