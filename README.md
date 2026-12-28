@@ -18,8 +18,9 @@ equal totals mean play continues.
 
 | Action | Mouse | Keys |
 |---|---|---|
+| Choose the dice and target (start screen) | the shape counters (2 to 6 dice) and target slider | |
 | Start a game (start screen) | Start | Space / Enter |
-| Take a die (when you pick first) | the "Take" buttons, or click a die | 1 / 2 |
+| Take a die (when it's your pick) | the "Take" buttons, or click a die | 1 to 6 (the die's place in the tray) |
 | Roll | Roll | Space / Enter |
 | Next turn | Next turn | Space / Enter |
 | Play again (game over) | Play again | Space / Enter |

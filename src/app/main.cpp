@@ -4,6 +4,7 @@
 // options; a game-over popup ends it.
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -36,6 +37,16 @@ constexpr ImVec4 kBotColor{0.62f, 0.68f, 0.80f, 1.0f};
 glm::vec3 toLinear(const Rgb& c) { return {c.r * c.r, c.g * c.g, c.b * c.b}; }
 ImVec4 toImColor(const Rgb& c, float alpha = 1.0f) { return {c.r, c.g, c.b, alpha}; }
 
+// Die colors, assigned in tray order.
+struct NamedColor {
+    const char* name;
+    Rgb rgb;
+};
+constexpr NamedColor kPalette[kMaxDice] = {
+    {"Red", {0.80f, 0.12f, 0.10f}},    {"Blue", {0.15f, 0.30f, 0.85f}},  {"Green", {0.12f, 0.55f, 0.25f}},
+    {"Orange", {0.90f, 0.50f, 0.10f}}, {"Purple", {0.50f, 0.22f, 0.70f}}, {"Teal", {0.08f, 0.55f, 0.58f}},
+};
+
 struct AppState {
     std::string glVersion, renderer, rendererError;
     int depthBits = -1, samples = -1;
@@ -43,8 +54,10 @@ struct AppState {
     gfx::SceneRenderer scene;
     GameFlow flow;
 
-    // Settings for the next match (the running one keeps its own).
+    // Settings for the next match (the running one keeps its own). The
+    // dice come from the start screen's counts, one per shape in kAllShapes.
     app::GameSettings pending;
+    std::array<int, kAllShapes.size()> diceCounts{0, 2, 0, 0, 0, 0};
     bool randomSeed = true;
 
     bool startScreen = true; // the start overlay is up
@@ -59,7 +72,25 @@ uint64_t freshSeed() {
     return splitmix64(state);
 }
 
+int totalDice(const AppState& s) {
+    int total = 0;
+    for (int n : s.diceCounts) total += n;
+    return total;
+}
+
+// The dice for the counts, in shape order, named by color and shape.
+std::vector<DieSpec> diceFromCounts(const AppState& s) {
+    std::vector<DieSpec> dice;
+    for (std::size_t i = 0; i < kAllShapes.size(); ++i)
+        for (int k = 0; k < s.diceCounts[i]; ++k) {
+            const NamedColor& c = kPalette[dice.size() % kMaxDice];
+            dice.push_back(standardDie(kAllShapes[i], std::string(c.name) + " " + shapeName(kAllShapes[i]), c.rgb));
+        }
+    return dice;
+}
+
 void startMatch(AppState& s) {
+    s.pending.dice = diceFromCounts(s);
     if (s.randomSeed) s.pending.seed = freshSeed();
     s.flow.newMatch(s.pending);
     s.gameOverShown = false;
@@ -102,17 +133,25 @@ bool toScreen(const gfx::Camera& camera, const sim::Vec3f& p, ImVec2& out) {
 
 float distance(const ImVec2& a, const ImVec2& b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
-// Free die under the mouse (screen-space disc around each die), or -1.
+// Screen-space disc around die d: its center and a radius `reach` times the
+// die's size (a d6 is 0.5 to its faces). False if off screen.
+bool dieDisc(const AppState& s, DieIndex d, float reach, ImVec2& center, float& radius) {
+    const sim::Vec3f c = s.flow.dicePoses()[static_cast<std::size_t>(d)].position;
+    const float size = sim::shapeGeometry(s.flow.match().die(d).shape).inradius * s.flow.rollConfig().dieEdge;
+    ImVec2 side;
+    if (!toScreen(s.scene.camera(), c, center) || !toScreen(s.scene.camera(), {c.x + reach * size, c.y, c.z}, side))
+        return false;
+    radius = distance(center, side);
+    return true;
+}
+
+// Free die under the mouse, or -1.
 DieIndex dieUnderMouse(const AppState& s) {
-    const std::vector<sim::Pose> poses = s.flow.dicePoses();
     const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const float edge = s.flow.rollConfig().dieEdge;
     for (DieIndex d : s.flow.match().freeDice()) {
-        const sim::Vec3f c = poses[static_cast<std::size_t>(d)].position;
-        ImVec2 center, side;
-        if (!toScreen(s.scene.camera(), c, center) || !toScreen(s.scene.camera(), {c.x + 0.75f * edge, c.y, c.z}, side))
-            continue;
-        if (distance(mouse, center) <= distance(center, side)) return d;
+        ImVec2 center;
+        float radius;
+        if (dieDisc(s, d, 1.5f, center, radius) && distance(mouse, center) <= radius) return d;
     }
     return -1;
 }
@@ -158,13 +197,11 @@ void drawSceneOverlay(AppState& s) {
 
     if (s.flow.stage() == Stage::HumanPick && !ImGui::GetIO().WantCaptureMouse) {
         const DieIndex d = dieUnderMouse(s);
-        if (d >= 0) {
-            ImVec2 c, side;
-            const sim::Vec3f& p = poses[d].position;
-            if (toScreen(cam, p, c) && toScreen(cam, {p.x + 0.85f * edge, p.y, p.z}, side)) {
-                dl->AddCircle(c, distance(c, side), IM_COL32(255, 255, 255, 200), 0, 2.5f);
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            }
+        ImVec2 c;
+        float radius;
+        if (d >= 0 && dieDisc(s, d, 1.7f, c, radius)) {
+            dl->AddCircle(c, radius, IM_COL32(255, 255, 255, 200), 0, 2.5f);
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         }
     }
 }
@@ -256,7 +293,7 @@ bool dieButton(const DieSpec& die, const char* label) {
     ImGui::PushStyleColor(ImGuiCol_Button, toImColor(die.color, 0.75f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, toImColor(die.color, 0.95f));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, toImColor(die.color, 1.0f));
-    const bool pressed = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 9, ImGui::GetFrameHeight() * 1.4f));
+    const bool pressed = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 11, ImGui::GetFrameHeight() * 1.4f));
     ImGui::PopStyleColor(3);
     return pressed;
 }
@@ -434,7 +471,35 @@ void showStartScreen(AppState& s) {
     ImGui::PopStyleColor();
     ImGui::Spacing();
 
-    // Match options. Dice shape and colors will go in their own section.
+    // The dice: a counter per shape, 2 to 6 in all.
+    ImGui::SeparatorText("Dice");
+    const int total = totalDice(s);
+    if (ImGui::BeginTable("dice", 3, ImGuiTableFlags_SizingStretchSame)) {
+        for (std::size_t i = 0; i < kAllShapes.size(); ++i) {
+            ImGui::TableNextColumn();
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(shapeName(kAllShapes[i]));
+            ImGui::SameLine(ImGui::GetFontSize() * 2.2f);
+            ImGui::BeginDisabled(s.diceCounts[i] == 0);
+            if (ImGui::Button("-")) --s.diceCounts[i];
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::Text("%d", s.diceCounts[i]);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(total >= kMaxDice);
+            if (ImGui::Button("+")) ++s.diceCounts[i];
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    const bool enoughDice = totalDice(s) >= kMinDice;
+    if (enoughDice)
+        ImGui::TextDisabled("%d dice. Each player takes one per turn; all are rolled.", totalDice(s));
+    else
+        ImGui::TextColored(kYouColor, "Choose at least %d dice (up to %d).", kMinDice, kMaxDice);
+
     ImGui::SeparatorText("Match");
     int target = static_cast<int>(s.pending.targetScore);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("target score").x -
@@ -452,9 +517,12 @@ void showStartScreen(AppState& s) {
 
     ImGui::Spacing();
     ImGui::Spacing();
-    const bool keys = !ImGui::GetIO().WantTextInput &&
+    const bool keys = enoughDice && !ImGui::GetIO().WantTextInput &&
                       (ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false));
-    if (ImGui::Button("Start  [Space]", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight() * 1.6f)) || keys) {
+    ImGui::BeginDisabled(!enoughDice);
+    const bool start = ImGui::Button("Start  [Space]", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight() * 1.6f));
+    ImGui::EndDisabled();
+    if (start || keys) {
         ImGui::CloseCurrentPopup();
         startMatch(s);
     }
