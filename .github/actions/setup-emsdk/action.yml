@@ -1,0 +1,26 @@
+name: Set up emsdk
+description: Installs and activates the Emscripten SDK (cached), and sets EMSDK for the CMake presets.
+inputs:
+  version:
+    description: emsdk version to install
+    default: "6.0.12"
+runs:
+  using: composite
+  steps:
+    - name: Cache emsdk (with Emscripten's downloaded ports)
+      uses: actions/cache@v4
+      with:
+        path: ~/emsdk
+        key: emsdk-${{ inputs.version }}-${{ runner.os }}-v1
+    - name: Install and activate emsdk ${{ inputs.version }}
+      shell: bash
+      run: |
+        if [ ! -x "$HOME/emsdk/emsdk" ]; then
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+        fi
+        cd "$HOME/emsdk"
+        ./emsdk install "${{ inputs.version }}"
+        ./emsdk activate "${{ inputs.version }}"
+        echo "EMSDK=$HOME/emsdk" >> "$GITHUB_ENV"
+        echo "$HOME/emsdk" >> "$GITHUB_PATH"
+        echo "$HOME/emsdk/upstream/emscripten" >> "$GITHUB_PATH"

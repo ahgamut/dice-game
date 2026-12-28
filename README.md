@@ -133,6 +133,17 @@ The page template is `assets/app_settings/emscripten/shell.emscripten.html`,
 and `assets/app_settings/icon.png` is the favicon and the native window icon.
 The canvas fills the window and renders at the display's pixel density.
 
+### Deploying (GitHub Pages)
+
+`.github/workflows/deploy.yml` builds `web-release` on every push to `main`,
+runs its tests under node, and publishes the page with GitHub Pages
+(`dice_game.html` becomes `index.html`). Enable it once under Settings ->
+Pages -> Build and deployment -> Source: GitHub Actions; it can also be run by
+hand from the Actions tab. `.github/workflows/ci.yml` runs every test suite
+natively and in WebAssembly on each push and pull request, and checks that
+both give identical results. Both install emsdk 6.0.12 (cached) through
+`.github/actions/setup-emsdk`.
+
 ## Command line
 
 ```

@@ -1,0 +1,63 @@
+# Builds the web version and publishes it with GitHub Pages.
+# One-time setup: Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
+name: Deploy web app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; don't cancel one that's under way.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - uses: ./.github/actions/setup-emsdk
+
+      - name: Build (web-release)
+        run: |
+          cmake --preset web-release
+          cmake --build --preset web-release
+
+      - name: Test (wasm, under node)
+        run: ctest --test-dir build/web-release --output-on-failure
+
+      - name: Assemble the site
+        run: |
+          mkdir -p site
+          cp build/web-release/dice_game.html site/index.html
+          cp build/web-release/dice_game.js build/web-release/dice_game.wasm build/web-release/dice_game.data \
+             build/web-release/dice_game_favicon.png site/
+          ls -la site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

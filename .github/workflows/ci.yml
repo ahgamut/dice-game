@@ -1,0 +1,68 @@
+# Builds the headless presets natively and for WebAssembly, runs every test
+# suite, and checks that native and wasm give identical results.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - uses: ./.github/actions/setup-emsdk
+
+      - name: Build native presets (cli, sim, gfx tests)
+        run: |
+          cmake --preset cli && cmake --build --preset cli
+          cmake --preset sim && cmake --build --preset sim
+          cmake --preset sim -B build/gfx -DDICE_BUILD_GFX=ON && cmake --build build/gfx --target gfx_tests
+
+      - name: Build wasm presets (web-cli, web-sim)
+        run: |
+          cmake --preset web-cli && cmake --build --preset web-cli
+          cmake --preset web-sim && cmake --build --preset web-sim
+
+      - name: Test natively
+        run: |
+          ctest --test-dir build/cli --output-on-failure
+          ctest --test-dir build/sim --output-on-failure
+          ctest --test-dir build/gfx -R gfx_tests --output-on-failure
+
+      - name: Test under node (wasm)
+        run: |
+          ctest --test-dir build/web-cli --output-on-failure
+          ctest --test-dir build/web-sim --output-on-failure
+
+      - name: Native and wasm give identical results
+        run: |
+          set -euo pipefail
+          same() { # same <description> <dice_cli args...>: native vs wasm output, byte for byte
+            local what=$1; shift
+            local bin=build/cli/dice_cli js=build/web-cli/dice_cli.js
+            if [ "$1" = sim ]; then bin=build/sim/dice_cli; js=build/web-sim/dice_cli.js; fi
+            "$bin" "$@" 2>/dev/null > native.txt
+            node "$js" "$@" 2>/dev/null > wasm.txt
+            cmp native.txt wasm.txt && echo "ok: $what"
+          }
+          same "play (level 1)" play --seed 42
+          same "stats (level 1)" stats --seed 7 --games 20000
+          same "stats (3 dice)" stats --seed 9 --games 3000 --dice d4,d20,d10
+          for level in 2 3 4 5; do
+            same "play (level $level)" play --seed 5 --level "$level" --dice d6,d20,d4 --loading 0.6
+            same "stats (level $level, running-mean)" stats --seed 4 --games 2000 --level "$level" --dice d6,d8,d12 --p0 running-mean
+          done
+          same "sim (two d6, thrown)" sim --rolls 1000
+          same "sim (every shape, thrown)" sim --rolls 300 --dice d20,d12,d10,d8,d6,d4
+          same "sim (every shape, chained)" sim --rolls 300 --chain --dice d20,d12,d10,d8,d6,d4
