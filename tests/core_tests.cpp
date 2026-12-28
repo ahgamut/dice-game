@@ -790,11 +790,17 @@ void testLevel4() {
     int laterTogether = 0, laterChanges = 0;
     for (uint64_t seed = 1; seed <= 30; ++seed) {
         LevelSchedule s(4, seed, kLevelShapes, 1.0);
+        // Fair standard dice until a shared switch turn, like levels 2 and 3.
+        const int t0 = firstChange(s, 0, 40);
+        CHECK(t0 >= 2 && t0 <= 5);
+        if (t0 < 2 || t0 > 5) continue;
         std::vector<std::vector<int>> changeTurns(kLevelShapes.size());
         for (std::size_t d = 0; d < kLevelShapes.size(); ++d) {
-            CHECK(!s.turn(1)[d].uniform);
-            int last = 1;
-            for (int t = 2; t <= 40; ++t) {
+            CHECK(sameFaces(s.turn(t0 - 1)[d], standardFaces(kLevelShapes[d])));
+            CHECK(firstChange(s, d, 40) == t0);
+            CHECK(!s.turn(t0)[d].uniform);
+            int last = t0;
+            for (int t = t0 + 1; t <= 40; ++t) {
                 const DieFaces &a = s.turn(t - 1)[d], &b = s.turn(t)[d];
                 if (sameFaces(a, b)) continue;
                 // Faces and weights change together, every 2-5 turns.
@@ -805,7 +811,7 @@ void testLevel4() {
             }
             CHECK(40 - last <= 5);
         }
-        // After turn 1 each die has its own schedule: changes don't all line up.
+        // After the switch each die has its own schedule: changes don't all line up.
         for (int t : changeTurns[0]) {
             ++laterChanges;
             bool all = true;
@@ -826,10 +832,11 @@ void testScheduleDeterminism() {
         for (std::size_t d = 0; d < kLevelShapes.size(); ++d) same = same && sameFaces(a.turn(t)[d], b.turn(t)[d]);
     CHECK(same);
     for (std::size_t d = 0; d < kLevelShapes.size(); ++d) CHECK(sameFaces(late[d], a.turn(25)[d]));
-    // A different seed differs; loading changes the weights.
+    // A different seed differs; loading changes the weights (turn 6: after
+    // any switch turn).
     LevelSchedule c(4, 100, kLevelShapes, 0.7), e(4, 99, kLevelShapes, 5.0);
-    CHECK(!sameFaces(c.turn(1)[0], a.turn(1)[0]));
-    CHECK(a.turn(1)[0].weights != e.turn(1)[0].weights);
+    CHECK(!sameFaces(c.turn(6)[0], a.turn(6)[0]));
+    CHECK(a.turn(6)[0].weights != e.turn(6)[0].weights);
     bool refused = false;
     try {
         LevelSchedule bad(1, 1, kLevelShapes, 1.0);
@@ -848,7 +855,7 @@ void testScheduleDeterminism() {
             for (double w : f.weights) h = (h ^ bitsOf(w)) * 0x100000001b3ull;
         }
     std::printf("  level 4 fingerprint %016llx\n", static_cast<unsigned long long>(h));
-    CHECK(h == 0x97ace8ca7dee0878ull);
+    CHECK(h == 0x681097b2b18d698bull);
 }
 
 // Loading: small concentrations load the dice harder (the top face's weight).

@@ -66,7 +66,7 @@ private:
     uint64_t seed_;
     std::vector<ShapeId> shapes_;
     double loading_;
-    int switchTurn_ = 1;                  // levels 2 and 3: the shared switch turn
+    int switchTurn_ = 1;                  // the shared switch turn (2..5)
     std::vector<DieFaces> weighted_;      // levels 2 and 3: each die's sampled weights (and level 3's values)
     std::vector<int> nextChange_;         // level 4: per die
     std::vector<int> changes_;            // level 4: changes so far, per die

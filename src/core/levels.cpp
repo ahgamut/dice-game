@@ -128,11 +128,11 @@ LevelSchedule::LevelSchedule(int level, uint64_t seed, std::vector<ShapeId> shap
     : level_(level), seed_(seed), shapes_(std::move(shapes)), loading_(loading) {
     if (level < 2 || level > kMaxLevel) throw std::invalid_argument("LevelSchedule: level " + std::to_string(level));
     if (!(loading > 0)) throw std::invalid_argument("LevelSchedule: loading must be positive");
-    if (level == 2 || level == 3) {
-        Rng rng(deriveSeed(seed, kLevelStream, 0));
-        switchTurn_ = static_cast<int>(rng.range(2, 5));
+    // Every level starts with a shared switch turn.
+    Rng rng(deriveSeed(seed, kLevelStream, 0));
+    switchTurn_ = static_cast<int>(rng.range(2, 5));
+    if (level == 2 || level == 3)
         for (std::size_t d = 0; d < shapes_.size(); ++d) weighted_.push_back(sampleChange(d, 0, level == 3));
-    }
 }
 
 DieFaces LevelSchedule::sampleChange(std::size_t die, int change, bool sampleValues) {
@@ -164,12 +164,13 @@ void LevelSchedule::extendTo(int turn) {
                 if (t < switchTurn_) f.values = standardFaces(shapes_[d]).values;
                 dice.push_back(f);
             } else {
-                // Level 4: everything sampled on turn 1, then each die changes
-                // on its own schedule, every 2-5 turns.
+                // Level 4: fair standard dice until the shared switch turn,
+                // where every die samples faces and weights; from then on
+                // each die changes on its own schedule, every 2-5 turns.
                 if (t == 1) {
-                    nextChange_.push_back(1);
+                    nextChange_.push_back(switchTurn_);
                     changes_.push_back(-1);
-                    weighted_.emplace_back();
+                    weighted_.push_back(standardFaces(shapes_[d]));
                 }
                 if (t == nextChange_[d]) {
                     const int change = ++changes_[d];
