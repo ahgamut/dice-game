@@ -92,7 +92,7 @@ if(DICE_BUILD_SIM)
   target_compile_options(dice_app PRIVATE ${DICE_WARNINGS})
 endif()
 
-# --- gfx (CPU side): meshes, camera, pip atlas, light frustum; no GL ----------
+# --- gfx (CPU side): meshes, camera, label atlas, light frustum; no GL --------
 if(DICE_BUILD_GFX)
   set(GLM_BUILD_LIBRARY OFF CACHE BOOL "")
   set(GLM_BUILD_INSTALL OFF CACHE BOOL "")
@@ -100,11 +100,13 @@ if(DICE_BUILD_GFX)
 
   add_library(dice_gfx_cpu STATIC
     src/gfx/camera.cpp
+    src/gfx/label_atlas.cpp
     src/gfx/mesh_data.cpp
-    src/gfx/pip_atlas.cpp
     src/gfx/shadow.cpp
   )
   target_include_directories(dice_gfx_cpu PUBLIC include)
+  # Only for Dear ImGui's copy of stb_truetype (header only; no ImGui link).
+  target_include_directories(dice_gfx_cpu PRIVATE third_party/hello_imgui/external/imgui)
   target_link_libraries(dice_gfx_cpu PUBLIC glm::glm-header-only)
   target_compile_options(dice_gfx_cpu PRIVATE ${DICE_WARNINGS})
 endif()
@@ -217,6 +219,16 @@ if(DICE_BUILD_TESTS)
   if(DICE_BUILD_GFX)
     add_executable(gfx_tests tests/gfx_tests.cpp)
     target_link_libraries(gfx_tests PRIVATE dice_gfx_cpu)
+    if(TARGET dice_sim)
+      # The real die shapes, for the mesh tests.
+      target_link_libraries(gfx_tests PRIVATE dice_sim)
+      target_compile_definitions(gfx_tests PRIVATE DICE_HAVE_SIM)
+    endif()
+    if(NOT EMSCRIPTEN)
+      # The game's font, read straight from the submodule.
+      target_compile_definitions(gfx_tests PRIVATE
+        DICE_TEST_FONT="${CMAKE_CURRENT_SOURCE_DIR}/third_party/hello_imgui/hello_imgui_assets/fonts/DroidSans.ttf")
+    endif()
     target_compile_options(gfx_tests PRIVATE ${DICE_WARNINGS})
     if(EMSCRIPTEN)
       target_link_options(gfx_tests PRIVATE -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)

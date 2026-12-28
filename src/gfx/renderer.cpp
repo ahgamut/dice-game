@@ -6,7 +6,10 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
-#include "dice/gfx/pip_atlas.h"
+#include "hello_imgui/hello_imgui_assets.h"
+
+#include "dice/gfx/die_mesh.h"
+#include "dice/gfx/label_atlas.h"
 #include "dice/sim/shapes.h"
 
 namespace dice::gfx {
@@ -36,7 +39,7 @@ void main() {
     vWorldPos = world.xyz;
     vNormal = n;
     vUV = aUV;
-    vFace = int(aFace + 0.5);
+    vFace = int(floor(aFace + 0.5)); // -1: no label here
     // Look the shadow up from slightly off the surface (normal offset) so
     // lit faces don't shadow themselves.
     vec4 light = uLightViewProj * vec4(world.xyz + n * uShadowNormalOffset, 1.0);
@@ -52,7 +55,7 @@ in vec2 vUV;
 in vec3 vLightPos;
 flat in int vFace;
 
-const int kMaxOccluders = 4;
+const int kMaxOccluders = 6;
 const int kPlastic = 0;
 const int kFelt = 1;
 const int kWood = 2;
@@ -61,7 +64,8 @@ uniform vec3 uEye;
 uniform vec3 uBaseColor;
 uniform vec3 uPipColor;
 uniform int uUseLabels;
-uniform int uFaceLabel[6];
+uniform int uFaceLabel[20]; // atlas cell per label slot
+uniform vec2 uAtlasGrid;     // columns, rows
 uniform sampler2D uAtlas;
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
@@ -157,11 +161,12 @@ void main() {
     float pip = 0.0;
     if (uMaterial == kFelt) albedo = feltAlbedo(albedo, vWorldPos);
     else if (uMaterial == kWood) albedo = woodAlbedo(albedo, vUV);
-    if (uUseLabels != 0) {
+    if (uUseLabels != 0 && vFace >= 0) {
         int cell = uFaceLabel[vFace];
-        vec2 origin = vec2(float(cell - (cell / 3) * 3), float(cell / 3));
-        pip = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / vec2(3.0, 2.0)).r;
-        // Darken the rim of each pip so it reads as engraved.
+        int columns = int(uAtlasGrid.x);
+        vec2 origin = vec2(float(cell - (cell / columns) * columns), float(cell / columns));
+        pip = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / uAtlasGrid).r;
+        // Darken the rim of each pip or digit so it reads as engraved.
         float rim = 4.0 * pip * (1.0 - pip);
         albedo = mix(albedo, uPipColor, pip) * (1.0 - 0.6 * rim);
     }
@@ -209,8 +214,9 @@ constexpr int kAtlasCellSize = 128;
 constexpr int kShadowMapSize = 2048;
 // The table around the tray that can catch the walls' shadows.
 constexpr float kShadowTableMargin = 2.5f;
-// Equal-volume sphere for a unit cube, used for contact darkening.
-constexpr float kDieOccluderRadius = 0.62f;
+// Contact darkening treats a die as a sphere: for a d6 (inradius 0.5) the
+// equal-volume sphere has radius 0.62; other shapes scale with their size.
+constexpr float kOccluderPerInradius = 1.24f;
 
 glm::mat4 translate(const glm::vec3& t) { return glm::translate(glm::mat4(1), t); }
 
@@ -246,6 +252,7 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     u_.creaseAo = loc("uCreaseAo");
     u_.trayInner = loc("uTrayInner");
     u_.viewport = loc("uViewport");
+    u_.atlasGrid = loc("uAtlasGrid");
 
     // The atlas and the shadow map are different sampler types, so they
     // must never share a texture unit, even while one is unused.
@@ -254,9 +261,29 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     glUniform1i(u_.shadowMap, 1);
     glUseProgram(0);
 
-    atlas_ = uploadR8Texture(makeD6PipAtlas(kAtlasCellSize));
-    dieMesh_.upload(roundedCube(config.dieEdge, config.dieCornerRadius, 6));
+    // Numbers come from the game's UI font (bundled by hello_imgui).
+    std::vector<uint8_t> ttf;
+    const char* fontPath = "fonts/DroidSans.ttf";
+    if (HelloImGui::AssetExists(fontPath)) {
+        HelloImGui::AssetFileData font = HelloImGui::LoadAssetFileData(fontPath);
+        const auto* bytes = static_cast<const uint8_t*>(font.data);
+        ttf.assign(bytes, bytes + font.dataSize);
+        HelloImGui::FreeAssetFileData(&font);
+    } else {
+        error += "Label font fonts/DroidSans.ttf not found: dice show no numbers. ";
+    }
+    atlas_ = uploadR8Texture(makeLabelAtlas(kAtlasCellSize, ttf));
     dieEdge_ = config.dieEdge;
+    for (std::size_t i = 0; i < kAllShapes.size(); ++i) {
+        const ShapeId shape = kAllShapes[i];
+        const sim::ShapeGeometry& g = sim::shapeGeometry(shape);
+        dieMeshes_[i].upload(dieMesh(shape, config.dieEdge, config.dieCornerRadius));
+        // Mesh slot s shows the shape's base label s; the label rotation in
+        // each die's pose decides which of them ends up on top.
+        labelCells_[i].clear();
+        for (int label : g.baseLabels) labelCells_[i].push_back(shape == ShapeId::D6 ? pipCell(label) : numberCell(label));
+        occluderRadius_[i] = kOccluderPerInradius * g.inradius * config.dieEdge;
+    }
 
     const float w = config.trayHalfWidth, d = config.trayHalfDepth, t = kWallThickness;
     const float wallH = config.wallHeight + kFloorThickness;
@@ -305,7 +332,7 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
 }
 
 void SceneRenderer::shutdown() {
-    dieMesh_.destroy();
+    for (GlMesh& m : dieMeshes_) m.destroy();
     tableMesh_.destroy();
     floorMesh_.destroy();
     sideWallMesh_.destroy();
@@ -328,7 +355,13 @@ void SceneRenderer::drawObject(const Object& o) {
     o.mesh->draw();
 }
 
-void SceneRenderer::renderShadowPass(const std::vector<glm::mat4>& dieModels) {
+std::size_t SceneRenderer::shapeIndex(ShapeId shape) {
+    for (std::size_t i = 0; i < kAllShapes.size(); ++i)
+        if (kAllShapes[i] == shape) return i;
+    return 1; // the d6
+}
+
+void SceneRenderer::renderShadowPass(const std::vector<glm::mat4>& dieModels, const std::vector<DieDrawable>& dice) {
     shadowMap_.beginPass();
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
@@ -342,9 +375,9 @@ void SceneRenderer::renderShadowPass(const std::vector<glm::mat4>& dieModels) {
         glUniformMatrix4fv(du_.model, 1, GL_FALSE, glm::value_ptr(o->model));
         o->mesh->draw();
     }
-    for (const glm::mat4& model : dieModels) {
-        glUniformMatrix4fv(du_.model, 1, GL_FALSE, glm::value_ptr(model));
-        dieMesh_.draw();
+    for (std::size_t i = 0; i < dieModels.size(); ++i) {
+        glUniformMatrix4fv(du_.model, 1, GL_FALSE, glm::value_ptr(dieModels[i]));
+        dieMeshes_[shapeIndex(dice[i].shape)].draw();
     }
     glCullFace(GL_BACK);
 }
@@ -366,7 +399,7 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
     if (shadows) {
         GLint target = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
-        renderShadowPass(dieModels);
+        renderShadowPass(dieModels, dice);
         glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target));
     }
 
@@ -403,7 +436,7 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
     if (options.contactShadows) {
         for (std::size_t i = 0; i < dice.size() && i < kMaxOccluders; ++i) {
             const sim::Vec3f& c = dice[i].pose.position;
-            occluders[i] = {c.x, c.y, c.z, kDieOccluderRadius * dieEdge_};
+            occluders[i] = {c.x, c.y, c.z, occluderRadius_[shapeIndex(dice[i].shape)]};
         }
     }
 
@@ -412,12 +445,7 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
     glUniform1i(u_.useLabels, 0);
     for (const Object& o : trayObjects_) drawObject(o);
 
-    // Mesh face f shows its base label; the label rotation in each die's
-    // pose decides which of those faces ends up on top.
-    const std::vector<int>& labels = sim::shapeGeometry(ShapeId::D6).baseLabels;
-    GLint cells[6];
-    for (int f = 0; f < 6; ++f) cells[f] = labels[static_cast<std::size_t>(f)] - 1;
-    glUniform1iv(u_.faceLabel, 6, cells);
+    glUniform2f(u_.atlasGrid, static_cast<float>(kLabelAtlasColumns), static_cast<float>(kLabelAtlasRows));
     glUniform1i(u_.useLabels, 1);
     glUniform1i(u_.creaseAo, 0);
     for (std::size_t i = 0; i < dice.size(); ++i) {
@@ -426,7 +454,9 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
         std::copy(occluders, occluders + kMaxOccluders, others);
         if (i < kMaxOccluders) others[i].w = 0;
         glUniform4fv(u_.occluders, kMaxOccluders, glm::value_ptr(others[0]));
-        drawObject({&dieMesh_, dieModels[i], dice[i].color, kPlastic, 0.55f, 80});
+        const std::size_t shape = shapeIndex(dice[i].shape);
+        glUniform1iv(u_.faceLabel, static_cast<GLsizei>(labelCells_[shape].size()), labelCells_[shape].data());
+        drawObject({&dieMeshes_[shape], dieModels[i], dice[i].color, kPlastic, 0.55f, 80});
     }
 
     glActiveTexture(GL_TEXTURE1);

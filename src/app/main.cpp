@@ -552,7 +552,10 @@ void drawBackground(AppState& s) {
     const int h = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
     std::vector<gfx::DieDrawable> dice;
     const std::vector<sim::Pose> poses = s.flow.dicePoses();
-    for (std::size_t d = 0; d < poses.size(); ++d) dice.push_back({poses[d], toLinear(s.flow.settings().dice[d].color)});
+    for (std::size_t d = 0; d < poses.size(); ++d) {
+        const DieSpec& die = s.flow.settings().dice[d];
+        dice.push_back({poses[d], toLinear(die.color), die.shape});
+    }
     s.scene.render(w, h, dice);
 }
 

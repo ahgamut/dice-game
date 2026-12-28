@@ -51,7 +51,7 @@ and has a debug section (gravity, trajectory overlay, GL info).
   |---|---|---|
   | `core/` | rules (`Match`), RNG, values, distributions, bots | nothing |
   | `sim/` | Jolt pre-simulation, playback, d6 face relabeling | core, Jolt |
-  | `gfx/` | meshes, camera, pip atlas, light frustum (no GL), plus the OpenGL renderer with shadow mapping | sim, glm |
+  | `gfx/` | rounded die meshes, camera, label atlas (pips, and numbers rendered from the UI font), light frustum (no GL), plus the OpenGL renderer with shadow mapping | sim, glm |
   | `app/` | `GameFlow` (the match at screen pace, headless and tested) and the ImGui front end | all of the above, hello_imgui |
   | `cli/` | `dice_cli`, a headless driver for the rules (and optionally the sim) | core |
 
@@ -143,7 +143,7 @@ Emscripten, run them as `node build/web-cli/dice_cli.js ...`.
 - `core_tests`: RNG golden values, distribution checks, the match state machine and win rules.
 - `sim_tests`: the shapes (convex, planar faces, values and opposite sums), their symmetry groups and label assignment, settling, flat landings and no tunneling over many throws of every shape, the magic hop, deterministic replay.
 - `app_tests`: whole matches through `GameFlow`. They check that it matches the bare rules engine and that the dice show the scored values, plus pacing, guards and frame-rate independence.
-- `gfx_tests`: meshes, camera fit, pip atlas, light frustum. These build with the GUI presets, or any preset with `-DDICE_BUILD_GFX=ON`.
+- `gfx_tests`: die meshes (watertight, wound outward, labels inside their faces), camera fit, label atlas, light frustum. These build with the GUI presets, or any preset with `-DDICE_BUILD_GFX=ON`.
 
 ### Cross-platform determinism
 

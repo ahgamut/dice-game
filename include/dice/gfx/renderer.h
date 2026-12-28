@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@ namespace dice::gfx {
 struct DieDrawable {
     sim::Pose pose;   // visual pose (physical orientation * label rotation)
     glm::vec3 color;  // body color, linear RGB
+    ShapeId shape = ShapeId::D6;
 };
 
 // Runtime toggles, mainly for comparing the effects by eye.
@@ -30,7 +32,8 @@ struct SceneOptions {
 class SceneRenderer {
 public:
     // Fails only if the main shader does not build. A shadow map that can't
-    // be created is reported in `error` but leaves the renderer usable.
+    // be created, or a missing label font, is reported in `error` but leaves
+    // the renderer usable.
     bool init(const sim::RollConfig& config, std::string& error);
     void shutdown();
 
@@ -56,10 +59,11 @@ private:
         glm::vec2 grainScale{0}; // wood: grain noise frequency along the face UVs
         float grain = 0;         // wood: grain contrast
     };
-    static constexpr int kMaxOccluders = 4;
+    static constexpr int kMaxOccluders = 6; // as in the shader; label slots go up to 20 (a d20)
 
     void drawObject(const Object& o);
-    void renderShadowPass(const std::vector<glm::mat4>& dieModels);
+    void renderShadowPass(const std::vector<glm::mat4>& dieModels, const std::vector<DieDrawable>& dice);
+    static std::size_t shapeIndex(ShapeId shape);
 
     TrayBounds tray_{};
     float dieEdge_ = 1;
@@ -71,7 +75,9 @@ private:
     GLuint program_ = 0, depthProgram_ = 0;
     GLuint atlas_ = 0;
     ShadowMap shadowMap_;
-    GlMesh dieMesh_;
+    std::array<GlMesh, kAllShapes.size()> dieMeshes_;
+    std::array<std::vector<GLint>, kAllShapes.size()> labelCells_; // atlas cell per label slot
+    std::array<float, kAllShapes.size()> occluderRadius_{};
     GlMesh tableMesh_, floorMesh_, sideWallMesh_, endWallMesh_;
     std::vector<Object> trayObjects_;
     std::vector<const Object*> shadowCasters_; // tray objects drawn into the shadow map
@@ -79,7 +85,7 @@ private:
     struct {
         GLint model, viewProj, lightViewProj, eye, baseColor, pipColor, useLabels, faceLabel, atlas, lightDir,
             lightColor, skyColor, groundColor, specular, shininess, material, grain, grainScale, useShadows,
-            shadowMap, shadowTexel, shadowNormalOffset, occluders, creaseAo, trayInner, viewport;
+            shadowMap, shadowTexel, shadowNormalOffset, occluders, creaseAo, trayInner, viewport, atlasGrid;
     } u_{};
     struct {
         GLint model, lightViewProj;

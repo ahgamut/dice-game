@@ -4,7 +4,7 @@
 
 #include "dice/gfx/gl.h"
 #include "dice/gfx/mesh_data.h"
-#include "dice/gfx/pip_atlas.h"
+#include "dice/gfx/label_atlas.h"
 
 namespace dice::gfx {
 
