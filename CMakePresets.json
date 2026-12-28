@@ -47,8 +47,8 @@
     {
       "name": "web-release",
       "inherits": "web-base",
-      "displayName": "Emscripten/WASM (Release)",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "displayName": "Emscripten/WASM (Release, optimized for download size)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CMAKE_CXX_FLAGS_RELEASE": "-Oz -DNDEBUG" }
     },
     {
       "name": "web-cli",

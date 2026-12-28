@@ -30,9 +30,11 @@ endif()
 
 if(EMSCRIPTEN)
   # Emscripten disables C++ exception catching by default; the rules engine
-  # reports invalid transitions with exceptions.
-  add_compile_options(-fexceptions)
-  add_link_options(-fexceptions)
+  # reports invalid transitions with exceptions. WebAssembly's own exception
+  # handling is smaller and faster than the JavaScript-based -fexceptions
+  # (all current browsers and node support it).
+  add_compile_options(-fwasm-exceptions)
+  add_link_options(-fwasm-exceptions)
 endif()
 
 # --- core: rules, RNG, values, bots (no dependencies) -------------------------
@@ -155,6 +157,13 @@ if(DICE_BUILD_GUI)
   target_compile_options(dice_gfx PRIVATE ${DICE_WARNINGS})
 
   hello_imgui_add_app(dice_game src/app/main.cpp)
+  # hello_imgui bundles its common assets (fonts) next to ours. We only use
+  # DroidSans (the app loads no icon font), so drop the Font Awesome files:
+  # 1.2 MB of the web download. The folder is hello_imgui's staging copy,
+  # rebuilt at every configure; if its layout changes this removes nothing.
+  set(_dice_common_assets ${CMAKE_CURRENT_BINARY_DIR}/tmp/dice_game_additional_common_assets_folder/fonts)
+  file(REMOVE ${_dice_common_assets}/Font_Awesome_6_Free-Solid-900.otf ${_dice_common_assets}/fontawesome-webfont.ttf
+       ${_dice_common_assets}/LICENSE-FontAwesome.txt)
   target_link_libraries(dice_game PRIVATE dice_core dice_sim dice_app dice_gfx)
   target_compile_options(dice_game PRIVATE ${DICE_WARNINGS})
 

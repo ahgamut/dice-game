@@ -555,6 +555,8 @@ int main(int, char**) {
     params.appWindowParams.windowGeometry.size = {1280, 800};
     params.imGuiWindowParams.defaultImGuiWindowType = HelloImGui::DefaultImGuiWindowType::NoDefaultWindow;
     params.fpsIdling.enableIdling = false; // the scene animates continuously
+    // Only the text font; the icon fonts aren't even bundled (see CMakeLists.txt).
+    params.callbacks.defaultIconFont = HelloImGui::DefaultIconFont::NoIcons;
 
     params.callbacks.PostInit = [&state] {
         state.glVersion = glString(GL_VERSION);
