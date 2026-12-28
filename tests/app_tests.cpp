@@ -189,8 +189,8 @@ void testRollPacingAndScores() {
     GameSettings s;
     s.seed = seedWithFirstPicker(kHuman, 5);
     f.newMatch(s);
+    // Before the first roll the dice wait at the near edge.
     const std::vector<sim::Pose> waiting = GameFlow::waitingPoses(f.rollConfig());
-    f.update(f.timing.returnSeconds + 0.01f);
     bool atWaiting = true;
     for (DieIndex d = 0; d < kNumDice; ++d) atWaiting = atWaiting && nearPose(f.dicePoses()[d], waiting[d]);
     CHECK(atWaiting);
@@ -236,18 +236,38 @@ void testRollPacingAndScores() {
     f.update(kFrame);
     CHECK(f.displayedScore(kHuman) == total);
 
-    // Next turn: the dice leave from where they landed, then wait again.
-    if (f.canNextTurn()) {
-        const std::vector<sim::Pose> landed = f.dicePoses();
-        f.nextTurn();
-        bool fromLanded = true, backHome = true;
-        for (DieIndex d = 0; d < kNumDice; ++d) fromLanded = fromLanded && nearPose(f.dicePoses()[d], landed[d]);
-        f.update(f.timing.returnSeconds);
-        for (DieIndex d = 0; d < kNumDice; ++d) backHome = backHome && nearPose(f.dicePoses()[d], waiting[d]);
-        CHECK(fromLanded);
-        CHECK(backHome);
-        CHECK(f.displayedScore(kHuman) == total);
-    }
+    // Next turn: the dice stay where they landed until the next roll scoops
+    // them up from there.
+    CHECK(f.canNextTurn());
+    if (!f.canNextTurn()) return;
+    const std::vector<sim::Pose> landed = f.dicePoses();
+    auto atLanded = [&] {
+        bool same = true;
+        for (DieIndex d = 0; d < kNumDice; ++d) same = same && nearPose(f.dicePoses()[d], landed[d]);
+        return same;
+    };
+    f.nextTurn();
+    CHECK(atLanded());
+    CHECK(f.displayedScore(kHuman) == total);
+    if (!runUntilInput(f)) return;
+    CHECK(atLanded());
+    if (f.canPick()) f.pick(0);
+    if (!runUntilInput(f) || !f.canRoll()) return;
+    CHECK(atLanded());
+    f.roll();
+    CHECK(atLanded()); // lift starts where they lay
+
+    // Abandoning mid-roll for a new match: the dice rest where that roll
+    // would have landed.
+    std::vector<sim::Pose> willLand;
+    for (DieIndex d = 0; d < kNumDice; ++d)
+        willLand.push_back(f.playback().visualPoseAt(f.playback().roll().trajectory.duration(), d));
+    f.update(f.timing.liftSeconds + 0.1f);
+    CHECK(f.stage() == Stage::Rolling);
+    f.newMatch(s);
+    bool kept = true;
+    for (DieIndex d = 0; d < kNumDice; ++d) kept = kept && nearPose(f.dicePoses()[d], willLand[d]);
+    CHECK(kept);
 }
 
 void testDeterministic() {

@@ -70,7 +70,8 @@ const char* stageName(GameFlow::Stage s) {
     return "?";
 }
 
-GameFlow::GameFlow(const sim::RollConfig& rollConfig) : simulator_(rollConfig) {}
+GameFlow::GameFlow(const sim::RollConfig& rollConfig)
+    : simulator_(rollConfig), restPoses_(waitingPoses(rollConfig)) {}
 
 std::vector<sim::Pose> GameFlow::waitingPoses(const sim::RollConfig& c) {
     std::vector<sim::Pose> poses(kNumDice);
@@ -84,8 +85,9 @@ std::vector<sim::Pose> GameFlow::waitingPoses(const sim::RollConfig& c) {
 void GameFlow::newMatch(const GameSettings& settings) {
     std::unique_ptr<Bot> bot = makeBot(settings.bot);
     if (!bot) throw std::invalid_argument("GameFlow: unknown bot '" + settings.bot + "'");
-    // Dice glide back from wherever the last match left them.
-    std::vector<sim::Pose> from = match_ ? dicePoses() : waitingPoses(rollConfig());
+    // The dice stay where the last match left them (where they will land,
+    // if it was abandoned mid-roll).
+    restPoses_ = landedPoses();
 
     settings_ = settings;
     MatchConfig config;
@@ -99,8 +101,6 @@ void GameFlow::newMatch(const GameSettings& settings) {
     playback_ = {};
     scoreFrom_ = {};
     scoreTime_ = timing.scoreCountSeconds;
-    returnFrom_ = std::move(from);
-    returnTime_ = 0;
     startTurn();
 }
 
@@ -140,8 +140,7 @@ void GameFlow::roll() {
 
 void GameFlow::nextTurn() {
     if (!canNextTurn()) throw std::logic_error(std::string("GameFlow::nextTurn in stage ") + stageName(stage_));
-    returnFrom_ = dicePoses();
-    returnTime_ = 0;
+    restPoses_ = landedPoses();
     match_->nextTurn();
     startTurn();
 }
@@ -152,7 +151,6 @@ void GameFlow::update(float seconds) {
     if (!match_ || seconds <= 0) return;
     stageTime_ += seconds;
     scoreTime_ += seconds;
-    returnTime_ += seconds;
     switch (stage_) {
     case Stage::BotThinking:
         if (stageTime_ >= timing.botThinkSeconds) {
@@ -190,32 +188,33 @@ double GameFlow::displayedScore(PlayerIndex p) const {
     return scoreFrom_[p] + (match_->score(p) - scoreFrom_[p]) * smoothstep01(t);
 }
 
+std::vector<sim::Pose> GameFlow::landedPoses() const {
+    const bool rolled = stage_ == Stage::Lifting || stage_ == Stage::Rolling || stage_ == Stage::Settling ||
+                        stage_ == Stage::Revealed || stage_ == Stage::GameOver;
+    if (!match_ || !rolled || playback_.empty()) return restPoses_;
+    std::vector<sim::Pose> poses(kNumDice);
+    const float end = playback_.roll().trajectory.duration();
+    for (std::size_t i = 0; i < poses.size(); ++i) poses[i] = playback_.visualPoseAt(end, i);
+    return poses;
+}
+
 std::vector<sim::Pose> GameFlow::dicePoses() const {
-    const std::vector<sim::Pose> waiting = waitingPoses(rollConfig());
+    if (!match_) return restPoses_;
     std::vector<sim::Pose> poses(kNumDice);
     switch (stage_) {
     case Stage::BotThinking:
     case Stage::HumanPick:
-    case Stage::ReadyToRoll: {
-        const float t = timing.returnSeconds > 0 ? returnTime_ / timing.returnSeconds : 1;
-        for (std::size_t i = 0; i < poses.size(); ++i) {
-            if (t >= 1 || returnFrom_.size() != poses.size()) {
-                poses[i] = waiting[i];
-                continue;
-            }
-            // A die hops in proportion to how far it travels.
-            const sim::Vec3f& a = returnFrom_[i].position;
-            const sim::Vec3f& b = waiting[i].position;
-            const float dist = std::hypot(a.x - b.x, a.z - b.z);
-            poses[i] = blend(returnFrom_[i], waiting[i], t, std::fmin(1.5f, 0.25f * dist));
-        }
-        break;
-    }
+    case Stage::ReadyToRoll:
+        return restPoses_;
     case Stage::Lifting: {
+        // Scooped up along an arc that grows with the distance, so a die
+        // doesn't slide through the other one on its way to the throw.
         const float t = timing.liftSeconds > 0 ? stageTime_ / timing.liftSeconds : 1;
         for (std::size_t i = 0; i < poses.size(); ++i) {
-            const sim::Pose& from = i < liftFrom_.size() ? liftFrom_[i] : waiting[i];
-            poses[i] = blend(from, playback_.visualPoseAt(0, i), t, 0);
+            const sim::Pose& from = i < liftFrom_.size() ? liftFrom_[i] : restPoses_[i];
+            const sim::Pose to = playback_.visualPoseAt(0, i);
+            const float dist = std::hypot(to.position.x - from.position.x, to.position.z - from.position.z);
+            poses[i] = blend(from, to, t, std::fmin(1.5f, 0.2f * dist));
         }
         break;
     }

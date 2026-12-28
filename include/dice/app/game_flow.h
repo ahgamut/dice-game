@@ -32,16 +32,16 @@ struct GameSettings {
 // Pacing of everything that isn't physics. All in wall-clock seconds.
 struct FlowTiming {
     float botThinkSeconds = 0.9f;
-    float liftSeconds = 0.2f;         // dice rise from their waiting spots into the throw
+    float liftSeconds = 0.35f;        // dice are scooped from where they lie into the throw
     float revealDelaySeconds = 0.25f; // pause after the dice settle, before scoring
     float scoreCountSeconds = 0.7f;   // displayed scores count up to the new totals
-    float returnSeconds = 0.5f;       // dice glide back to their waiting spots for a new turn
 };
 
 // Runs a match between the human (player 0) and a bot (player 1) at the pace
 // of the screen: bot thinking time, the roll animation, the reveal and the
-// score count-up. Owns the rules (Match), the bot and the roll simulator; has
-// no GUI or GL dependencies. The front end calls update() every frame,
+// score count-up. Between rolls (and matches) the dice stay where they
+// landed. Owns the rules (Match), the bot and the roll simulator; has no GUI
+// or GL dependencies. The front end calls update() every frame,
 // draws dicePoses(), and calls the actions when their can*() is true (they
 // throw std::logic_error otherwise).
 class GameFlow {
@@ -50,7 +50,7 @@ public:
         BotThinking, // bot picks first and is "deliberating"
         HumanPick,   // human picks first
         ReadyToRoll, // dice assigned, waiting for roll()
-        Lifting,     // dice rise from their waiting spots to the throw start
+        Lifting,     // dice move from where they lie to the throw start
         Rolling,     // pre-simulated roll playing back
         Settling,    // dice at rest; values shown after a short pause
         Revealed,    // scores applied, no winner yet
@@ -86,19 +86,22 @@ public:
     bool valuesRevealed() const { return stage_ == Stage::Revealed || stage_ == Stage::GameOver; }
     // Scores as shown: they count up to the match's scores after a reveal.
     double displayedScore(PlayerIndex p) const;
-    // Pose of each die's mesh right now (labels already applied).
+    // Pose of each die's mesh right now (labels already applied). Valid
+    // before the first match too: the dice wait at waitingPoses().
     std::vector<sim::Pose> dicePoses() const;
 
     // The current turn's roll; empty until the first roll of the match.
     const sim::RollPlayback& playback() const { return playback_; }
     double lastSimMilliseconds() const { return simMilliseconds_; }
 
-    // Where the dice wait between rolls, near the player's edge.
+    // Where the dice wait before the first roll, near the player's edge.
     static std::vector<sim::Pose> waitingPoses(const sim::RollConfig& config);
 
 private:
     void enter(Stage s);
     void startTurn();
+    // Where the dice come to rest after the current roll (or still rest).
+    std::vector<sim::Pose> landedPoses() const;
 
     sim::RollSimulator simulator_;
     GameSettings settings_;
@@ -111,9 +114,8 @@ private:
 
     sim::RollPlayback playback_;
     double simMilliseconds_ = 0;
-    std::vector<sim::Pose> returnFrom_; // poses when the dice started gliding back
-    float returnTime_ = 0;
-    std::vector<sim::Pose> liftFrom_; // poses when roll() was called
+    std::vector<sim::Pose> restPoses_; // between rolls
+    std::vector<sim::Pose> liftFrom_;  // poses when roll() was called
     std::array<double, kNumPlayers> scoreFrom_{};
     float scoreTime_ = 0; // since the last reveal
 };
