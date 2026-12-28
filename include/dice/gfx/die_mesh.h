@@ -16,13 +16,13 @@ inline Polyhedron polyhedronOf(const sim::ShapeGeometry& g, float scale) {
     return p;
 }
 
-// The render mesh of a die: the same rounded shape as its collision shape,
-// with label slots equal to the shape's reading indices. The d6 keeps its
-// rounded-cube mesh (whole-face uv for the pips).
+// The render mesh of a die: the same rounded shape as its collision shape
+// (the d6's rounding is RollConfig::dieCornerRadius, like its box), with
+// label slots equal to the shape's reading indices.
 inline MeshData dieMesh(ShapeId shape, float dieEdge, float d6CornerRadius) {
-    if (shape == ShapeId::D6) return roundedCube(dieEdge, d6CornerRadius, 6);
     const sim::ShapeGeometry& g = sim::shapeGeometry(shape);
-    return roundedPolyhedron(polyhedronOf(g, dieEdge), g.convexRadius * dieEdge, 4);
+    const float radius = shape == ShapeId::D6 ? d6CornerRadius : g.convexRadius * dieEdge;
+    return roundedPolyhedron(polyhedronOf(g, dieEdge), radius, 4);
 }
 
 } // namespace dice::gfx

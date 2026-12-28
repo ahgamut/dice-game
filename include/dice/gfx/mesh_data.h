@@ -20,13 +20,6 @@ struct MeshData {
     std::vector<uint32_t> indices;
 };
 
-// Cube of the given edge with edges and corners rounded to `cornerRadius`
-// (the same shape as Jolt's BoxShape with that convex radius). Each face's uv
-// spans [0,1] across the whole face; `bevelSegments` controls how finely the
-// rounding is tessellated per face. Label slots are the face indices
-// 0:+X 1:-X 2:+Y 3:-Y 4:+Z 5:-Z.
-MeshData roundedCube(float edge, float cornerRadius, int bevelSegments);
-
 // A convex polyhedron whose faces all lie at the same distance from its
 // center (true of every die shape).
 struct Polyhedron {
@@ -56,8 +49,9 @@ constexpr float kGlyphHalfWidth = 0.84f;
 constexpr float kGlyphHalfHeight = 0.64f;
 
 // The label squares of a polyhedron whose edges are rounded by
-// `roundRadius`: as large as possible with the glyph area inside the flat
-// part of the face (with a margin).
+// `roundRadius`: centered on the face's incenter (the d4's out toward their
+// corners), as large as fits with the glyph area inside the flat part of the
+// face (with a margin), but no larger than a set fraction of the die.
 std::vector<LabelFrame> labelFrames(const Polyhedron& shape, float roundRadius);
 
 // The polyhedron with edges and corners rounded by `roundRadius`, keeping

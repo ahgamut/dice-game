@@ -26,22 +26,6 @@ namespace dice::gfx {
 
 namespace {
 
-struct P {
-    float u, v;
-};
-
-std::vector<P> pipLayout(int value) {
-    const float lo = 0.27f, mid = 0.5f, hi = 0.73f;
-    switch (value) {
-    case 1: return {{mid, mid}};
-    case 2: return {{lo, lo}, {hi, hi}};
-    case 3: return {{lo, lo}, {mid, mid}, {hi, hi}};
-    case 4: return {{lo, lo}, {hi, lo}, {lo, hi}, {hi, hi}};
-    case 5: return {{lo, lo}, {hi, lo}, {mid, mid}, {lo, hi}, {hi, hi}};
-    default: return {{lo, lo}, {hi, lo}, {lo, mid}, {hi, mid}, {lo, hi}, {hi, hi}};
-    }
-}
-
 // Writes coverage into a cell, keeping the maximum of what's there.
 struct CellWriter {
     Image& img;
@@ -53,22 +37,6 @@ struct CellWriter {
         p = std::max(p, static_cast<uint8_t>(std::lround(std::clamp(coverage, 0.0f, 1.0f) * 255)));
     }
 };
-
-void drawPips(Image& img, int value, int size) {
-    CellWriter out{img, pipCell(value), size};
-    const float radius = 0.085f;
-    const float soft = 1.5f / size; // antialiasing band, in uv
-    // The single pip of a 1 is traditionally larger.
-    const float r = value == 1 ? radius * 1.5f : radius;
-    const auto pips = pipLayout(value);
-    for (int y = 0; y < size; ++y)
-        for (int x = 0; x < size; ++x) {
-            const float u = (x + 0.5f) / size, v = (y + 0.5f) / size;
-            float coverage = 0;
-            for (const P& p : pips) coverage = std::max(coverage, (r - std::hypot(u - p.u, v - p.v)) / soft + 0.5f);
-            out.put(x, y, coverage);
-        }
-}
 
 // The number centered in its cell, as large as fits; 6 and 9 get an
 // underline so they can't be confused upside down.
@@ -147,7 +115,6 @@ Image makeLabelAtlas(int cellSize, const std::vector<uint8_t>& ttf) {
     img.width = cellSize * kLabelAtlasColumns;
     img.height = cellSize * kLabelAtlasRows;
     img.pixels.assign(static_cast<std::size_t>(img.width) * img.height, 0);
-    for (int value = 1; value <= 6; ++value) drawPips(img, value, cellSize);
 
     stbtt_fontinfo font;
     if (!ttf.empty() && stbtt_InitFont(&font, ttf.data(), stbtt_GetFontOffsetForIndex(ttf.data(), 0)))

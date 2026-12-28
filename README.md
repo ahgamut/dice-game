@@ -52,7 +52,7 @@ and has a debug section (gravity, trajectory overlay, GL info).
   |---|---|---|
   | `core/` | rules (`Match`), RNG, values, distributions, bots | nothing |
   | `sim/` | Jolt pre-simulation, playback, d6 face relabeling | core, Jolt |
-  | `gfx/` | rounded die meshes, camera, label atlas (pips, and numbers rendered from the UI font), light frustum (no GL), plus the OpenGL renderer with shadow mapping | sim, glm |
+  | `gfx/` | rounded die meshes, camera, label atlas (numbers rendered from the UI font), light frustum (no GL), plus the OpenGL renderer with shadow mapping | sim, glm |
   | `app/` | `GameFlow` (the match at screen pace, headless and tested) and the ImGui front end | all of the above, hello_imgui |
   | `cli/` | `dice_cli`, a headless driver for the rules (and optionally the sim) | core |
 

@@ -62,7 +62,7 @@ const int kWood = 2;
 
 uniform vec3 uEye;
 uniform vec3 uBaseColor;
-uniform vec3 uPipColor;
+uniform vec3 uLabelColor;
 uniform int uUseLabels;
 uniform int uFaceLabel[20]; // atlas cell per label slot
 uniform vec2 uAtlasGrid;     // columns, rows
@@ -158,17 +158,17 @@ float ambientOcclusion(vec3 p, vec3 n) {
 void main() {
     vec3 n = normalize(vNormal);
     vec3 albedo = uBaseColor;
-    float pip = 0.0;
+    float ink = 0.0;
     if (uMaterial == kFelt) albedo = feltAlbedo(albedo, vWorldPos);
     else if (uMaterial == kWood) albedo = woodAlbedo(albedo, vUV);
     if (uUseLabels != 0 && vFace >= 0) {
         int cell = uFaceLabel[vFace];
         int columns = int(uAtlasGrid.x);
         vec2 origin = vec2(float(cell - (cell / columns) * columns), float(cell / columns));
-        pip = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / uAtlasGrid).r;
-        // Darken the rim of each pip or digit so it reads as engraved.
-        float rim = 4.0 * pip * (1.0 - pip);
-        albedo = mix(albedo, uPipColor, pip) * (1.0 - 0.6 * rim);
+        ink = texture(uAtlas, (origin + clamp(vUV, 0.0, 1.0)) / uAtlasGrid).r;
+        // Darken the rim of each digit so it reads as engraved.
+        float rim = 4.0 * ink * (1.0 - ink);
+        albedo = mix(albedo, uLabelColor, ink) * (1.0 - 0.6 * rim);
     }
 
     vec3 l = normalize(uLightDir);
@@ -182,7 +182,7 @@ void main() {
     vec3 ambient = sky * albedo * ao;
     vec3 diffuse = albedo * uLightColor * ndl * lit;
     float spec = ndl > 0.0 ? pow(max(dot(n, h), 0.0), uShininess) * uSpecular : 0.0;
-    vec3 color = ambient + diffuse + uLightColor * spec * lit * (1.0 - 0.7 * pip);
+    vec3 color = ambient + diffuse + uLightColor * spec * lit * (1.0 - 0.7 * ink);
     if (uMaterial == kPlastic) {
         // Glossy plastic picks up a faint sky reflection at grazing angles.
         float fresnel = pow(1.0 - max(dot(n, v), 0.0), 5.0);
@@ -231,7 +231,7 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     u_.lightViewProj = loc("uLightViewProj");
     u_.eye = loc("uEye");
     u_.baseColor = loc("uBaseColor");
-    u_.pipColor = loc("uPipColor");
+    u_.labelColor = loc("uLabelColor");
     u_.useLabels = loc("uUseLabels");
     u_.faceLabel = loc("uFaceLabel");
     u_.atlas = loc("uAtlas");
@@ -281,7 +281,7 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
         // Mesh slot s shows the shape's base label s; the label rotation in
         // each die's pose decides which of them ends up on top.
         labelCells_[i].clear();
-        for (int label : g.baseLabels) labelCells_[i].push_back(shape == ShapeId::D6 ? pipCell(label) : numberCell(label));
+        for (int label : g.baseLabels) labelCells_[i].push_back(numberCell(label));
         occluderRadius_[i] = kOccluderPerInradius * g.inradius * config.dieEdge;
     }
 
@@ -421,7 +421,7 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
     glUniform3f(u_.lightColor, 1.0f, 0.95f, 0.88f);
     glUniform3f(u_.skyColor, 0.30f, 0.32f, 0.38f);
     glUniform3f(u_.groundColor, 0.10f, 0.08f, 0.06f);
-    glUniform3f(u_.pipColor, 0.92f, 0.92f, 0.88f);
+    glUniform3f(u_.labelColor, 0.92f, 0.92f, 0.88f);
     glUniform2f(u_.viewport, static_cast<float>(width), static_cast<float>(height));
     glUniform3f(u_.trayInner, tray_.halfWidth, tray_.wallHeight, tray_.halfDepth);
     glUniform1i(u_.useShadows, shadows ? 1 : 0);

@@ -83,7 +83,7 @@ private:
     std::vector<const Object*> shadowCasters_; // tray objects drawn into the shadow map
 
     struct {
-        GLint model, viewProj, lightViewProj, eye, baseColor, pipColor, useLabels, faceLabel, atlas, lightDir,
+        GLint model, viewProj, lightViewProj, eye, baseColor, labelColor, useLabels, faceLabel, atlas, lightDir,
             lightColor, skyColor, groundColor, specular, shininess, material, grain, grainScale, useShadows,
             shadowMap, shadowTexel, shadowNormalOffset, occluders, creaseAo, trayInner, viewport, atlasGrid;
     } u_{};

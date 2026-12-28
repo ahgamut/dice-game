@@ -34,40 +34,6 @@ void addGridIndices(MeshData& mesh, uint32_t base, uint32_t columns, uint32_t ro
 
 } // namespace
 
-MeshData roundedCube(float edge, float cornerRadius, int bevelSegments) {
-    if (bevelSegments < 1) throw std::invalid_argument("roundedCube: bevelSegments < 1");
-    const float h = edge / 2;
-    const float r = std::min(cornerRadius, h);
-    const float inner = h - r;
-
-    // Grid coordinates along one face axis: the flat middle is a single span,
-    // each rounded band gets `bevelSegments` spans.
-    std::vector<float> coords;
-    for (int i = bevelSegments; i >= 0; --i) coords.push_back(-inner - r * static_cast<float>(i) / bevelSegments);
-    for (int i = 0; i <= bevelSegments; ++i) coords.push_back(inner + r * static_cast<float>(i) / bevelSegments);
-    const auto n = static_cast<uint32_t>(coords.size());
-
-    MeshData mesh;
-    for (int f = 0; f < 6; ++f) {
-        const FaceFrame& fr = kFaces[f];
-        const auto base = static_cast<uint32_t>(mesh.vertices.size());
-        for (uint32_t j = 0; j < n; ++j) {
-            for (uint32_t i = 0; i < n; ++i) {
-                const float a = coords[i], b = coords[j];
-                const glm::vec3 onCube = fr.n * h + fr.u * a + fr.v * b;
-                const glm::vec3 core = glm::clamp(onCube, glm::vec3(-inner), glm::vec3(inner));
-                const glm::vec3 offset = onCube - core;
-                const float len = glm::length(offset);
-                const glm::vec3 normal = len > 1e-6f ? offset / len : fr.n;
-                mesh.vertices.push_back(
-                    {core + normal * r, normal, glm::vec2(0.5f + a / edge, 0.5f + b / edge), static_cast<float>(f)});
-            }
-        }
-        addGridIndices(mesh, base, n, n);
-    }
-    return mesh;
-}
-
 MeshData box(const glm::vec3& halfExtent) {
     MeshData mesh;
     for (int f = 0; f < 6; ++f) {
@@ -104,22 +70,22 @@ float fittingHalf(const std::vector<glm::vec3>& poly, const glm::vec3& normal, c
     return best;
 }
 
-// The label for a region of a face: on the region's axis through `start`
-// along `up`, where the largest label fits, a little smaller than that.
-LabelFrame fitLabel(int face, int slot, const std::vector<glm::vec3>& region, const glm::vec3& normal,
-                    const glm::vec3& start, const glm::vec3& up, float span) {
-    const glm::vec3 right = glm::cross(up, normal);
-    glm::vec3 bestCenter = start;
-    float bestHalf = fittingHalf(region, normal, start, right, up);
-    for (int i = -100; i <= 100; ++i) {
-        const glm::vec3 c = start + up * (span * static_cast<float>(i) / 100.0f);
-        const float half = fittingHalf(region, normal, c, right, up);
-        if (half > bestHalf + 1e-7f) {
-            bestHalf = half;
-            bestCenter = c;
-        }
+// Distance from p to the nearest edge of a convex polygon (in its plane).
+float insetDistance(const std::vector<glm::vec3>& poly, const glm::vec3& normal, const glm::vec3& p) {
+    float best = 1e30f;
+    for (std::size_t i = 0; i < poly.size(); ++i) {
+        const glm::vec3 inward = glm::normalize(glm::cross(normal, poly[(i + 1) % poly.size()] - poly[i]));
+        best = std::min(best, glm::dot(p - poly[i], inward));
     }
-    return {face, slot, bestCenter, up, right, 0.9f * bestHalf};
+    return best;
+}
+
+// A label centered at `center`, a little smaller than the largest that fits
+// in `region`.
+LabelFrame labelAt(int face, int slot, const std::vector<glm::vec3>& region, const glm::vec3& normal,
+                   const glm::vec3& center, const glm::vec3& up) {
+    const glm::vec3 right = glm::cross(up, normal);
+    return {face, slot, center, up, right, 0.9f * fittingHalf(region, normal, center, right, up)};
 }
 
 std::vector<glm::vec3> flatFace(const Polyhedron& shape, std::size_t f, float roundRadius) {
@@ -137,6 +103,12 @@ glm::vec3 average(const std::vector<glm::vec3>& points) {
     for (const glm::vec3& p : points) sum += p;
     return sum / static_cast<float>(points.size());
 }
+
+// How far from a face's center toward each corner the d4's numbers sit.
+constexpr float kCornerLabelPosition = 0.56f;
+// Largest label half-size relative to the die's inradius: keeps numbers on
+// big faces (the d6's squares) from filling the face.
+constexpr float kMaxLabelHalf = 0.6f;
 
 // Corner regions of a face for corner labels: the corner, the midpoints of
 // its two edges, and the face's center.
@@ -167,22 +139,37 @@ std::vector<LabelFrame> labelFrames(const Polyhedron& shape, float roundRadius) 
         const std::vector<glm::vec3> poly = flatFace(shape, f, roundRadius);
         const glm::vec3 center = average(poly);
         if (shape.cornerLabels) {
+            // Toward the corner, sized to its region of the face.
             for (std::size_t i = 0; i < poly.size(); ++i) {
                 const glm::vec3 toCorner = poly[i] - center;
-                frames.push_back(fitLabel(static_cast<int>(f), shape.faces[f][i], cornerRegion(poly, i), n, center,
-                                          glm::normalize(toCorner), glm::length(toCorner)));
+                frames.push_back(labelAt(static_cast<int>(f), shape.faces[f][i], cornerRegion(poly, i), n,
+                                         center + toCorner * kCornerLabelPosition, glm::normalize(toCorner)));
             }
             continue;
         }
-        // Upright toward the corner farthest from the center (the apex of
-        // a d10's kite; any corner of a regular face).
+        // Upright toward the corner farthest from the center when there is
+        // one (the apex of a d10's kite). On regular faces: toward an edge
+        // when the sides are even (square on a d6), else toward a corner.
         std::size_t far = 0;
-        for (std::size_t i = 1; i < poly.size(); ++i)
-            if (glm::length(poly[i] - center) > glm::length(poly[far] - center) + 1e-5f) far = i;
-        const glm::vec3 toFar = poly[far] - center;
-        frames.push_back(fitLabel(static_cast<int>(f), static_cast<int>(f), poly, n, center, glm::normalize(toFar),
-                                  0.5f * glm::length(toFar)));
+        bool unique = true;
+        for (std::size_t i = 1; i < poly.size(); ++i) {
+            const float d = glm::length(poly[i] - center), best = glm::length(poly[far] - center);
+            if (d > best + 1e-5f) far = i, unique = true;
+            else if (d > best - 1e-5f) unique = false;
+        }
+        const glm::vec3 target = !unique && poly.size() % 2 == 0 ? (poly[0] + poly[1]) * 0.5f : poly[far];
+        const glm::vec3 up = glm::normalize(target - center);
+        // Centered on the incenter: the center of a regular face, on the
+        // axis of a kite.
+        glm::vec3 incenter = center;
+        const float span = glm::length(target - center);
+        for (int i = -100; i <= 100; ++i) {
+            const glm::vec3 c = center + up * (span * static_cast<float>(i) / 100.0f);
+            if (insetDistance(poly, n, c) > insetDistance(poly, n, incenter) + 1e-7f) incenter = c;
+        }
+        frames.push_back(labelAt(static_cast<int>(f), static_cast<int>(f), poly, n, incenter, up));
     }
+    for (LabelFrame& fr : frames) fr.half = std::min(fr.half, kMaxLabelHalf * shape.inradius);
     return frames;
 }
 

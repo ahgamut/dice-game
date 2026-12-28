@@ -55,44 +55,6 @@ bool windsOutward(const MeshData& m) {
     return true;
 }
 
-void testRoundedCube() {
-    const float edge = 1.0f, r = 0.1f, h = 0.5f;
-    const MeshData m = roundedCube(edge, r, 6);
-    CHECK(!m.vertices.empty());
-    CHECK(m.indices.size() % 3 == 0);
-    bool inBounds = true, unitNormals = true, onSurface = true, uvOk = true, facesOk = true, indicesOk = true;
-    for (const Vertex& v : m.vertices) {
-        inBounds = inBounds && glm::all(glm::lessThanEqual(glm::abs(v.position), glm::vec3(h + 1e-5f)));
-        unitNormals = unitNormals && std::fabs(glm::length(v.normal) - 1) < 1e-4f;
-        // On a rounded box: distance from the inner box equals the radius.
-        const glm::vec3 core = glm::clamp(v.position, glm::vec3(-(h - r)), glm::vec3(h - r));
-        onSurface = onSurface && std::fabs(glm::length(v.position - core) - r) < 1e-4f;
-        uvOk = uvOk && v.uv.x >= -1e-5f && v.uv.x <= 1 + 1e-5f && v.uv.y >= -1e-5f && v.uv.y <= 1 + 1e-5f;
-        facesOk = facesOk && v.face >= 0 && v.face <= 5 && v.face == std::floor(v.face);
-    }
-    for (uint32_t i : m.indices) indicesOk = indicesOk && i < m.vertices.size();
-    CHECK(inBounds);
-    CHECK(unitNormals);
-    CHECK(onSurface);
-    CHECK(uvOk);
-    CHECK(facesOk);
-    CHECK(indicesOk);
-    CHECK(windsOutward(m));
-
-    // The flat part of each face (uv within the rounding) sits at the full
-    // half-extent with the axis normal. It is a single quad, so check its
-    // corners on the +Y face.
-    int foundTop = 0;
-    const float flatLo = r / edge - 1e-4f, flatHi = 1 - r / edge + 1e-4f;
-    for (const Vertex& v : m.vertices) {
-        if (v.face == 2 && v.uv.x >= flatLo && v.uv.x <= flatHi && v.uv.y >= flatLo && v.uv.y <= flatHi) {
-            ++foundTop;
-            CHECK(std::fabs(v.position.y - h) < 1e-5f && v.normal.y > 0.9999f);
-        }
-    }
-    CHECK(foundTop == 4);
-}
-
 void testBox() {
     const MeshData m = box({2, 0.5f, 1});
     CHECK(m.vertices.size() == 24);
@@ -131,37 +93,23 @@ void testCameraFitsTray() {
     }
 }
 
+void testAtlasLayout() {
+    const int cell = 64;
+    const Image img = makeLabelAtlas(cell, {});
+    CHECK(img.width == kLabelAtlasColumns * cell && img.height == kLabelAtlasRows * cell);
+    CHECK(img.pixels.size() == static_cast<std::size_t>(img.width * img.height));
+    CHECK(numberCell(kMaxNumberLabel) < kLabelAtlasColumns * kLabelAtlasRows);
+    // Without a font the atlas stays blank.
+    CHECK(std::all_of(img.pixels.begin(), img.pixels.end(), [](uint8_t p) { return p == 0; }));
+}
+
+#ifdef DICE_TEST_FONT
 // Coverage of a cell at (u, v) in [0,1], v up.
 uint8_t cellAt(const Image& img, int cell, int cellSize, float u, float v) {
     const int cx = cell % kLabelAtlasColumns, cy = cell / kLabelAtlasColumns;
     return img.at(cx * cellSize + static_cast<int>(u * cellSize), cy * cellSize + static_cast<int>(v * cellSize));
 }
 
-void testPipAtlas() {
-    const int cell = 64;
-    const Image img = makeLabelAtlas(cell, {});
-    CHECK(img.width == kLabelAtlasColumns * cell && img.height == kLabelAtlasRows * cell);
-    CHECK(img.pixels.size() == static_cast<std::size_t>(img.width * img.height));
-    CHECK(numberCell(kMaxNumberLabel) < kLabelAtlasColumns * kLabelAtlasRows);
-    auto sample = [&](int value, float u, float v) { return cellAt(img, pipCell(value), cell, u, v); };
-    for (int value = 1; value <= 6; ++value) {
-        // Odd values have a center pip, even ones don't.
-        CHECK((sample(value, 0.5f, 0.5f) > 200) == (value % 2 == 1));
-        // Cell borders are always blank (no bleeding between cells).
-        CHECK(sample(value, 0.02f, 0.02f) == 0 && sample(value, 0.98f, 0.5f) == 0);
-    }
-    CHECK(sample(2, 0.27f, 0.27f) > 200 && sample(2, 0.73f, 0.73f) > 200 && sample(2, 0.73f, 0.27f) == 0);
-    CHECK(sample(6, 0.27f, 0.5f) > 200 && sample(6, 0.73f, 0.5f) > 200);
-    CHECK(sample(4, 0.27f, 0.5f) == 0);
-    // Without a font the number cells stay blank.
-    bool blank = true;
-    for (int v = 0; v <= kMaxNumberLabel; ++v)
-        for (float u = 0.05f; u < 1; u += 0.1f)
-            for (float w = 0.05f; w < 1; w += 0.1f) blank = blank && cellAt(img, numberCell(v), cell, u, w) == 0;
-    CHECK(blank);
-}
-
-#ifdef DICE_TEST_FONT
 // Coverage-weighted extent of a cell: total, centroid, left and right edges.
 struct Ink {
     double total = 0, cu = 0, cv = 0;
@@ -256,16 +204,15 @@ void testDieMeshes() {
             if (slot < 0) continue;
             slotsOk = slotsOk && slot < faceCount(id);
             if (slot < faceCount(id)) ++slotUse[static_cast<std::size_t>(slot)];
-            if (id != ShapeId::D6) labelledFlat = labelledFlat && std::fabs(glm::dot(v.position, v.normal) - g.inradius) < 1e-4f;
+            labelledFlat = labelledFlat && std::fabs(glm::dot(v.position, v.normal) - g.inradius) < 1e-4f;
         }
         CHECK(inside);
         CHECK(unit);
         CHECK(slotsOk);
         CHECK(labelledFlat);
         CHECK(std::all_of(slotUse.begin(), slotUse.end(), [](int n) { return n > 0; }));
-        if (id != ShapeId::D6) CHECK(watertight(m));
+        CHECK(watertight(m));
 
-        if (id == ShapeId::D6) continue;
         // Every label square lies inside the flat part of its face, big
         // enough to read, upright along a direction in the face.
         const Polyhedron p = polyhedronOf(g, 1.0f);
@@ -294,6 +241,32 @@ void testDieMeshes() {
         CHECK(fits);
         CHECK(sized);
         CHECK(inPlane);
+
+        if (g.readsCorner) {
+            // The d4's numbers sit out toward their corners.
+            bool outward = true;
+            for (const LabelFrame& f : frames) {
+                const glm::vec3 corner = p.vertices[static_cast<std::size_t>(f.slot)];
+                const glm::vec3 n = p.normals[static_cast<std::size_t>(f.face)];
+                const glm::vec3 centroid = n * g.inradius;
+                outward = outward && glm::length(f.center - centroid) > 0.5f * glm::length(corner * k + n * g.convexRadius - centroid);
+            }
+            CHECK(outward);
+        } else {
+            // Face numbers are centered on regular faces (all but the d10's
+            // kites) and, on the d6, square to the edges.
+            bool centered = true, square = true;
+            for (const LabelFrame& f : frames) {
+                const glm::vec3 n = p.normals[static_cast<std::size_t>(f.face)];
+                if (id != ShapeId::D10) centered = centered && glm::length(f.center - n * g.inradius) < 1e-3f;
+                if (id == ShapeId::D6) {
+                    const float c = std::fabs(f.up.x) + std::fabs(f.up.y) + std::fabs(f.up.z);
+                    square = square && std::fabs(c - 1) < 1e-4f; // along an axis
+                }
+            }
+            CHECK(centered);
+            CHECK(square);
+        }
     }
 }
 #endif
@@ -345,10 +318,9 @@ void testLightFrustum() {
 
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests = {
-        {"rounded cube", testRoundedCube},
         {"box", testBox},
         {"camera fits tray", testCameraFitsTray},
-        {"pip atlas", testPipAtlas},
+        {"atlas layout", testAtlasLayout},
 #ifdef DICE_TEST_FONT
         {"number atlas", testNumberAtlas},
 #endif

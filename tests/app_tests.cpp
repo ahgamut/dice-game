@@ -49,7 +49,7 @@ int shownValue(ShapeId shape, const sim::Pose& pose) {
     return g.baseLabels[static_cast<std::size_t>(sim::topReading(g, pose.orientation).reading)];
 }
 
-int pipsOf(const ValuePtr& v) { return static_cast<int>(dynamic_cast<const IntValue&>(*v).get()); }
+int valueOf(const ValuePtr& v) { return static_cast<int>(dynamic_cast<const IntValue&>(*v).get()); }
 
 // Ticks until the flow waits for input (or the match ends). Returns false if
 // it never does.
@@ -97,7 +97,7 @@ void playAndReplay(const GameSettings& base, const std::vector<uint64_t>& seeds,
                 CHECK(poses.size() == s.dice.size());
                 for (std::size_t d = 0; d < poses.size(); ++d)
                     valuesShown = valuesShown && shownValue(s.dice[d].shape, poses[d]) ==
-                                                     pipsOf(f.match().currentRoll().valueOfDie[d]);
+                                                     valueOf(f.match().currentRoll().valueOfDie[d]);
                 if (f.canNextTurn()) f.nextTurn();
                 else finished = true;
             }
