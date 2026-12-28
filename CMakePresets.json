@@ -23,7 +23,13 @@
     {
       "name": "cli",
       "inherits": "base",
-      "displayName": "Headless CLI + tests only (no GUI dependencies)",
+      "displayName": "Headless core-only CLI + core tests (no Jolt, glm or GUI)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "DICE_BUILD_GUI": "OFF", "DICE_BUILD_SIM": "OFF" }
+    },
+    {
+      "name": "sim",
+      "inherits": "base",
+      "displayName": "Headless CLI with the Jolt sim mode + core/sim tests (no glm or GUI)",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "DICE_BUILD_GUI": "OFF" }
     },
     {
@@ -47,7 +53,13 @@
     {
       "name": "web-cli",
       "inherits": "web-base",
-      "displayName": "Emscripten CLI + tests only (run with node)",
+      "displayName": "Emscripten core-only CLI + core tests (run with node)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "DICE_BUILD_GUI": "OFF", "DICE_BUILD_SIM": "OFF" }
+    },
+    {
+      "name": "web-sim",
+      "inherits": "web-base",
+      "displayName": "Emscripten CLI with the Jolt sim mode + core/sim tests (run with node)",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "DICE_BUILD_GUI": "OFF" }
     }
   ],
@@ -55,8 +67,10 @@
     { "name": "native-debug", "configurePreset": "native-debug" },
     { "name": "native-release", "configurePreset": "native-release" },
     { "name": "cli", "configurePreset": "cli" },
+    { "name": "sim", "configurePreset": "sim" },
     { "name": "web-debug", "configurePreset": "web-debug" },
     { "name": "web-release", "configurePreset": "web-release" },
-    { "name": "web-cli", "configurePreset": "web-cli" }
+    { "name": "web-cli", "configurePreset": "web-cli" },
+    { "name": "web-sim", "configurePreset": "web-sim" }
   ]
 }

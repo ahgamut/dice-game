@@ -10,8 +10,14 @@ option(DICE_BUILD_CLI "Build the headless dice_cli" ON)
 option(DICE_BUILD_TESTS "Build tests" ON)
 option(DICE_BUILD_GUI "Build the dice_game GUI (hello_imgui + OpenGL)" ON)
 option(DICE_BUILD_SIM "Build the Jolt-based roll simulator" ON)
+# The GL-free graphics code (glm) and its tests. Off by default without the
+# GUI, so the headless CLI builds don't pull in glm.
+option(DICE_BUILD_GFX "Build the GL-free graphics library and its tests (glm)" ${DICE_BUILD_GUI})
 if(DICE_BUILD_GUI AND NOT DICE_BUILD_SIM)
   message(FATAL_ERROR "DICE_BUILD_GUI requires DICE_BUILD_SIM")
+endif()
+if(DICE_BUILD_GUI AND NOT DICE_BUILD_GFX)
+  message(FATAL_ERROR "DICE_BUILD_GUI requires DICE_BUILD_GFX")
 endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -76,8 +82,8 @@ if(DICE_BUILD_SIM)
   endif()
 endif()
 
-# --- gfx (CPU side): meshes, camera, pip atlas; no GL, testable headless -------
-if(DICE_BUILD_SIM)
+# --- gfx (CPU side): meshes, camera, pip atlas, light frustum; no GL ----------
+if(DICE_BUILD_GFX)
   set(GLM_BUILD_LIBRARY OFF CACHE BOOL "")
   set(GLM_BUILD_INSTALL OFF CACHE BOOL "")
   add_subdirectory(third_party/glm EXCLUDE_FROM_ALL)
@@ -179,7 +185,9 @@ if(DICE_BUILD_TESTS)
     else()
       add_test(NAME sim_tests COMMAND sim_tests)
     endif()
+  endif()
 
+  if(DICE_BUILD_GFX)
     add_executable(gfx_tests tests/gfx_tests.cpp)
     target_link_libraries(gfx_tests PRIVATE dice_gfx_cpu)
     target_compile_options(gfx_tests PRIVATE ${DICE_WARNINGS})
