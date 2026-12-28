@@ -41,14 +41,18 @@ endif()
 # --- core: rules, RNG, values, bots (no dependencies) -------------------------
 add_library(dice_core STATIC
   src/core/bot.cpp
+  src/core/detmath.cpp
   src/core/die.cpp
   src/core/distribution.cpp
   src/core/match.cpp
   src/core/rng.cpp
   src/core/value.cpp
+  src/core/variates.cpp
 )
 target_include_directories(dice_core PUBLIC include)
-target_compile_options(dice_core PRIVATE ${DICE_WARNINGS})
+# No fused multiply-add contraction: detLog/detExp and the variates must
+# round identically on every platform.
+target_compile_options(dice_core PRIVATE ${DICE_WARNINGS} -ffp-contract=off)
 
 # --- sim: pre-simulated dice rolls (Jolt Physics) -----------------------------
 if(DICE_BUILD_SIM)

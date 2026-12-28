@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -11,11 +12,13 @@
 #include <vector>
 
 #include "dice/core/bot.h"
+#include "dice/core/detmath.h"
 #include "dice/core/die.h"
 #include "dice/core/distribution.h"
 #include "dice/core/match.h"
 #include "dice/core/rng.h"
 #include "dice/core/value.h"
+#include "dice/core/variates.h"
 
 namespace {
 
@@ -494,6 +497,158 @@ void testBotsChooseFreeDice() {
     CHECK(sameAsCoin);
 }
 
+// --- deterministic math and variates ------------------------------------------
+
+uint64_t bitsOf(double x) {
+    uint64_t b;
+    std::memcpy(&b, &x, sizeof b);
+    return b;
+}
+
+double ulpDistance(double got, double want) {
+    if (got == want) return 0;
+    const double ulp = std::nextafter(std::fabs(want), INFINITY) - std::fabs(want);
+    return std::fabs(got - want) / ulp;
+}
+
+void testDetMathAccuracy() {
+    Rng rng(1);
+    double worstLog = 0, worstExp = 0;
+    for (int i = 0; i < 200000; ++i) {
+        const double x = std::ldexp(1.0 + rng.uniform01(), static_cast<int>(rng.range(-1070, 1020)));
+        worstLog = std::fmax(worstLog, ulpDistance(detLog(x), std::log(x)));
+        const double y = rng.uniform(-744, 709);
+        worstExp = std::fmax(worstExp, ulpDistance(detExp(y), std::exp(y)));
+        const double z = rng.uniform(0.5, 2.0);
+        worstLog = std::fmax(worstLog, ulpDistance(detLog(z), std::log(z)));
+    }
+    CHECK(worstLog <= 4);
+    CHECK(worstExp <= 2);
+    CHECK(detLog(1.0) == 0.0);
+    CHECK(detExp(0.0) == 1.0);
+    CHECK(std::isinf(detLog(0.0)) && detLog(0.0) < 0);
+    CHECK(std::isnan(detLog(-1.0)));
+    CHECK(detExp(-800.0) == 0.0 && std::isinf(detExp(800.0)));
+    CHECK(ulpDistance(detExp(detLog(7.25)), 7.25) <= 4);
+}
+
+// Golden bit patterns: the same on every platform (this test also runs
+// under node, so passing there proves native and wasm agree).
+void testDetMathGolden() {
+    const std::pair<double, uint64_t> logs[] = {{10.0, 0x40026bb1bbb55516ull},   {0.1, 0xc0026bb1bbb55515ull},
+                                                 {3.7e-300, 0xc0858bbcd0c5fa43ull}, {1.5, 0x3fd9f323ecbf984cull},
+                                                 {2.0, 0x3fe62e42fefa39efull},     {123456.789, 0x40277281cad8a844ull}};
+    for (const auto& [x, b] : logs) CHECK(bitsOf(detLog(x)) == b);
+    const std::pair<double, uint64_t> exps[] = {{1.0, 0x4005bf0a8b14576aull},    {-3.7, 0x3f99511fc6871044ull},
+                                                 {700.0, 0x7f0d945df4f8ec8eull},  {-740.0, 0x0000000000000055ull},
+                                                 {0.5, 0x3ffa61298e1e069cull},    {12.345, 0x410c0d80ffb740c4ull}};
+    for (const auto& [x, b] : exps) CHECK(bitsOf(detExp(x)) == b);
+
+    Rng r(42);
+    CHECK(bitsOf(normalVariate(r)) == 0xbfe73d2feb0fb377ull);
+    CHECK(bitsOf(gammaVariate(r, 0.4)) == 0x3fe5d46bcfeaa855ull);
+    CHECK(bitsOf(gammaVariate(r, 3.5, 2.0)) == 0x4020442d04f6e3ffull);
+    CHECK(poissonVariate(r, 45.0) == 56);
+    CHECK(geometricVariate(r, 0.2) == 3);
+    const uint64_t dir[] = {0x3fa21030010b49d8ull, 0x3f7301891388e45aull, 0x3fb5808abe856009ull,
+                            0x3fa303beda2fcaa1ull, 0x3f5790605674fec9ull, 0x3feacce47829566full};
+    const std::vector<double> w = dirichletVariate(r, 6, 0.3);
+    for (std::size_t i = 0; i < 6; ++i) CHECK(bitsOf(w[i]) == dir[i]);
+}
+
+struct Moments {
+    double mean = 0, var = 0;
+};
+template <typename Draw>
+Moments momentsOf(int n, Draw draw) {
+    double sum = 0, sum2 = 0;
+    for (int i = 0; i < n; ++i) {
+        const double x = draw();
+        sum += x;
+        sum2 += x * x;
+    }
+    const double mean = sum / n;
+    return {mean, sum2 / n - mean * mean};
+}
+
+bool close(double got, double want, double tolerance) { return std::fabs(got - want) <= tolerance; }
+
+void testVariateMoments() {
+    Rng rng(2024);
+    const int n = 200000;
+    const Moments normal = momentsOf(n, [&] { return normalVariate(rng); });
+    CHECK(close(normal.mean, 0, 0.01) && close(normal.var, 1, 0.015));
+    for (const auto& params : {std::pair{0.3, 2.0}, std::pair{1.0, 1.0}, std::pair{3.5, 0.5}, std::pair{12.0, 1.5}}) {
+        const double shape = params.first, scale = params.second;
+        const Moments g = momentsOf(n, [&] { return gammaVariate(rng, shape, scale); });
+        const double mean = shape * scale, var = shape * scale * scale;
+        CHECK(close(g.mean, mean, 0.015 * std::sqrt(var) * 3 + 0.005));
+        CHECK(close(g.var, var, 0.05 * var));
+    }
+    for (double lambda : {0.7, 6.5, 45.0}) {
+        const Moments p = momentsOf(n / 2, [&] { return static_cast<double>(poissonVariate(rng, lambda)); });
+        CHECK(close(p.mean, lambda, 0.01 * lambda + 0.01));
+        CHECK(close(p.var, lambda, 0.04 * lambda + 0.01));
+    }
+    CHECK(poissonVariate(rng, 0.0) == 0);
+    const Moments b = momentsOf(n / 4, [&] { return static_cast<double>(binomialVariate(rng, 20, 0.3)); });
+    CHECK(close(b.mean, 6, 0.05) && close(b.var, 4.2, 0.15));
+    const Moments geo = momentsOf(n, [&] { return static_cast<double>(geometricVariate(rng, 0.25)); });
+    CHECK(close(geo.mean, 3, 0.05) && close(geo.var, 12, 0.5));
+    CHECK(geometricVariate(rng, 1.0) == 0);
+
+    // Dirichlet: sums to 1, each component has mean 1/k and variance
+    // (1/k)(1 - 1/k) / (k alpha + 1).
+    for (double alpha : {0.05, 0.3, 1.0, 4.0}) {
+        const std::size_t k = 6;
+        double sum = 0, sum2 = 0;
+        bool simplex = true;
+        const int draws = 40000;
+        for (int i = 0; i < draws; ++i) {
+            const std::vector<double> w = dirichletVariate(rng, k, alpha);
+            double total = 0;
+            for (double x : w) {
+                simplex = simplex && x >= 0;
+                total += x;
+            }
+            simplex = simplex && close(total, 1, 1e-12);
+            sum += w[2];
+            sum2 += w[2] * w[2];
+        }
+        const double mean = sum / draws, var = sum2 / draws - mean * mean;
+        const double wantVar = (1.0 / k) * (1 - 1.0 / k) / (k * alpha + 1);
+        CHECK(simplex);
+        CHECK(close(mean, 1.0 / k, 0.006));
+        CHECK(close(var, wantVar, 0.06 * wantVar));
+    }
+
+    // Categorical frequencies follow the weights; zero weights never come up.
+    const std::vector<double> weights{0.5, 0, 2, 1.5};
+    std::array<int, 4> counts{};
+    for (int i = 0; i < n; ++i) ++counts[categoricalVariate(rng, weights)];
+    CHECK(counts[1] == 0);
+    CHECK(close(counts[0] / double(n), 0.125, 0.004) && close(counts[2] / double(n), 0.5, 0.005) &&
+          close(counts[3] / double(n), 0.375, 0.005));
+
+    // Bad arguments are refused.
+    bool refused = true;
+    auto refuses = [&](auto fn) {
+        try {
+            fn();
+            refused = false;
+        } catch (const std::invalid_argument&) {
+        }
+    };
+    refuses([&] { gammaVariate(rng, 0.0); });
+    refuses([&] { gammaVariate(rng, 1.0, -1.0); });
+    refuses([&] { poissonVariate(rng, -1.0); });
+    refuses([&] { geometricVariate(rng, 0.0); });
+    refuses([&] { binomialVariate(rng, 3, 1.5); });
+    refuses([&] { dirichletVariate(rng, 0, 1.0); });
+    refuses([&] { categoricalVariate(rng, {0.0, 0.0}); });
+    CHECK(refused);
+}
+
 } // namespace
 
 int main() {
@@ -521,6 +676,9 @@ int main() {
         {"values independent of later dice", testValuesIndependentOfLaterDice},
         {"standard dice", testStandardDice},
         {"bots choose free dice", testBotsChooseFreeDice},
+        {"detLog/detExp accuracy", testDetMathAccuracy},
+        {"detLog/detExp golden bits", testDetMathGolden},
+        {"variate moments", testVariateMoments},
     };
     for (const auto& [name, fn] : tests) {
         const int before = g_failures;
