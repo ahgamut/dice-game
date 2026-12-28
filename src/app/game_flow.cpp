@@ -201,6 +201,23 @@ void GameFlow::update(float seconds) {
     }
 }
 
+bool GameFlow::dieInPlay(DieIndex die) const {
+    if (!match_) return true;
+    switch (stage_) {
+    case Stage::BotThinking:
+    case Stage::HumanPick:
+        return true;
+    case Stage::ReadyToRoll:
+    case Stage::Lifting:
+    case Stage::Rolling:
+    case Stage::Settling:
+    case Stage::Revealed:
+    case Stage::GameOver:
+        break;
+    }
+    return die == match_->dieOf(kHuman) || die == match_->dieOf(kBotPlayer);
+}
+
 double GameFlow::displayedScore(PlayerIndex p) const {
     if (!match_) return 0;
     const float t = timing.scoreCountSeconds > 0 ? scoreTime_ / timing.scoreCountSeconds : 1;

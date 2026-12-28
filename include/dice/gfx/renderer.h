@@ -18,6 +18,7 @@ struct DieDrawable {
     sim::Pose pose;   // visual pose (physical orientation * label rotation)
     glm::vec3 color;  // body color, linear RGB
     ShapeId shape = ShapeId::D6;
+    float brightness = 1.0f; // < 1 dims the die (out of play this turn)
 };
 
 // Runtime toggles, mainly for comparing the effects by eye.
@@ -85,7 +86,8 @@ private:
     struct {
         GLint model, viewProj, lightViewProj, eye, baseColor, labelColor, useLabels, faceLabel, atlas, lightDir,
             lightColor, skyColor, groundColor, specular, shininess, material, grain, grainScale, useShadows,
-            shadowMap, shadowTexel, shadowNormalOffset, occluders, creaseAo, trayInner, viewport, atlasGrid;
+            shadowMap, shadowTexel, shadowNormalOffset, occluders, creaseAo, trayInner, viewport, atlasGrid,
+            brightness;
     } u_{};
     struct {
         GLint model, lightViewProj;

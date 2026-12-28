@@ -83,6 +83,7 @@ uniform vec4 uOccluders[kMaxOccluders]; // xyz: center, w: radius (0 = unused)
 uniform int uCreaseAo;
 uniform vec3 uTrayInner; // half width, wall height, half depth
 uniform vec2 uViewport;
+uniform float uBrightness; // dims a die that is out of play
 
 out vec4 fragColor;
 
@@ -189,6 +190,8 @@ void main() {
         color += uSkyColor * fresnel * uSpecular * 0.6 * ao;
     }
 
+    color *= uBrightness;
+
     // Gentle vignette toward the window corners.
     vec2 s = gl_FragCoord.xy / uViewport - 0.5;
     color *= 1.0 - 0.3 * pow(dot(s, s) * 2.0, 1.5);
@@ -253,6 +256,7 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     u_.trayInner = loc("uTrayInner");
     u_.viewport = loc("uViewport");
     u_.atlasGrid = loc("uAtlasGrid");
+    u_.brightness = loc("uBrightness");
 
     // The atlas and the shadow map are different sampler types, so they
     // must never share a texture unit, even while one is unused.
@@ -443,6 +447,7 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
     glUniform4fv(u_.occluders, kMaxOccluders, glm::value_ptr(occluders[0]));
     glUniform1i(u_.creaseAo, options.contactShadows ? 1 : 0);
     glUniform1i(u_.useLabels, 0);
+    glUniform1f(u_.brightness, 1.0f);
     for (const Object& o : trayObjects_) drawObject(o);
 
     glUniform2f(u_.atlasGrid, static_cast<float>(kLabelAtlasColumns), static_cast<float>(kLabelAtlasRows));
@@ -456,6 +461,7 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
         glUniform4fv(u_.occluders, kMaxOccluders, glm::value_ptr(others[0]));
         const std::size_t shape = shapeIndex(dice[i].shape);
         glUniform1iv(u_.faceLabel, static_cast<GLsizei>(labelCells_[shape].size()), labelCells_[shape].data());
+        glUniform1f(u_.brightness, dice[i].brightness);
         drawObject({&dieMeshes_[shape], dieModels[i], dice[i].color, kPlastic, 0.55f, 80});
     }
 

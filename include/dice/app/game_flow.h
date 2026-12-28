@@ -81,6 +81,10 @@ public:
     Stage stage() const { return stage_; }
     float stageSeconds() const { return stageTime_; }
 
+    // False for a die nobody took this turn, once both picks are made
+    // (until the next turn). It still rolls, but scores for nobody.
+    bool dieInPlay(DieIndex die) const;
+
     // True once this turn's values are on display (after Settling).
     bool valuesRevealed() const { return stage_ == Stage::Revealed || stage_ == Stage::GameOver; }
     // Scores as shown: they count up to the match's scores after a reveal.

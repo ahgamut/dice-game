@@ -167,15 +167,31 @@ void testFourDiceMatch() {
     f.newMatch(s);
     CHECK(f.stage() == Stage::HumanPick && f.match().firstPicker() == kHuman);
     if (f.stage() != Stage::HumanPick) return;
+    CHECK(f.dieInPlay(0) && f.dieInPlay(1) && f.dieInPlay(2) && f.dieInPlay(3));
     f.pick(2);
     CHECK(f.stage() == Stage::BotThinking);
+    CHECK(f.dieInPlay(0) && f.dieInPlay(3)); // the bot hasn't picked yet
     CHECK(f.match().currentPicker() == kBotPlayer && f.match().dieOf(kHuman) == 2);
     f.update(f.timing.botThinkSeconds + 0.01f);
     CHECK(f.stage() == Stage::ReadyToRoll);
     CHECK(f.match().dieOf(kBotPlayer) != 2);
+    // The two untaken dice are out of play until the next turn.
+    auto inPlay = [&] {
+        int n = 0;
+        for (DieIndex d = 0; d < 4; ++d) n += f.dieInPlay(d);
+        return n;
+    };
+    CHECK(inPlay() == 2 && f.dieInPlay(2) && f.dieInPlay(f.match().dieOf(kBotPlayer)));
     f.roll();
     CHECK(f.dicePoses().size() == 4);
     CHECK(f.playback().numDice() == 4);
+    CHECK(inPlay() == 2);
+    runUntilInput(f);
+    CHECK(f.valuesRevealed() && inPlay() == 2);
+    if (f.canNextTurn()) {
+        f.nextTurn();
+        CHECK(inPlay() == 4); // everything is free again
+    }
 }
 
 // Every shape at once, and the dice wait at their own resting heights.

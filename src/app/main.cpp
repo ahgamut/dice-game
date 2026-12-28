@@ -31,6 +31,10 @@ using app::kBotPlayer;
 using app::kHuman;
 using Stage = GameFlow::Stage;
 
+// Brightness of a die nobody took this turn, and how fast dice fade.
+constexpr float kDimmed = 0.45f;
+constexpr float kFadeSeconds = 0.12f;
+
 constexpr ImVec4 kYouColor{0.95f, 0.75f, 0.25f, 1.0f};
 constexpr ImVec4 kBotColor{0.62f, 0.68f, 0.80f, 1.0f};
 
@@ -59,6 +63,9 @@ struct AppState {
     app::GameSettings pending;
     std::array<int, kAllShapes.size()> diceCounts{0, 2, 0, 0, 0, 0};
     bool randomSeed = true;
+
+    // Shown brightness per die, easing toward 1 (in play) or kDimmed.
+    std::array<float, kMaxDice> brightness{1, 1, 1, 1, 1, 1};
 
     bool startScreen = true; // the start overlay is up
     bool showSettings = false;
@@ -615,14 +622,21 @@ void showSettings(AppState& s) {
 void drawBackground(AppState& s) {
     const ImGuiIO& io = ImGui::GetIO();
     // Clamp so a long stall (e.g. a background browser tab) doesn't skip ahead.
-    s.flow.update(std::min(io.DeltaTime, 0.1f));
+    const float dt = std::min(io.DeltaTime, 0.1f);
+    s.flow.update(dt);
+    const float ease = 1 - std::exp(-dt / kFadeSeconds);
+    for (std::size_t d = 0; d < s.brightness.size(); ++d) {
+        const bool inPlay = !s.flow.hasMatch() || static_cast<int>(d) >= s.flow.match().numDice() ||
+                            s.flow.dieInPlay(static_cast<DieIndex>(d));
+        s.brightness[d] += ((inPlay ? 1.0f : kDimmed) - s.brightness[d]) * ease;
+    }
     const int w = static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x);
     const int h = static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y);
     std::vector<gfx::DieDrawable> dice;
     const std::vector<sim::Pose> poses = s.flow.dicePoses();
     for (std::size_t d = 0; d < poses.size(); ++d) {
         const DieSpec& die = s.flow.settings().dice[d];
-        dice.push_back({poses[d], toLinear(die.color), die.shape});
+        dice.push_back({poses[d], toLinear(die.color), die.shape, s.brightness[d]});
     }
     s.scene.render(w, h, dice);
 }
