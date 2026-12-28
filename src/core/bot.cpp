@@ -31,10 +31,51 @@ DieIndex RandomBot::choose(const Match& match, PlayerIndex, Rng& rng) { return c
 
 namespace {
 
+bool sameValues(const std::vector<ValuePtr>& a, const std::vector<ValuePtr>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i]->numberize() != b[i]->numberize()) return false;
+    return true;
+}
+
+} // namespace
+
+double RunningMeanBot::estimate(const Match& match, DieIndex d) {
+    const auto die = static_cast<std::size_t>(d);
+    const std::vector<ValuePtr>& now = match.faceValues(d);
+    double sum = kPriorWeight * match.visibleMean(d), weight = kPriorWeight;
+    // Back through the history while the die had the faces it has now.
+    const auto& history = match.history();
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        if (die >= it->facesOfDie.size() || !sameValues(it->facesOfDie[die], now)) break;
+        sum += it->valueOfDie[die]->numberize();
+        weight += 1;
+    }
+    return sum / weight;
+}
+
+DieIndex RunningMeanBot::choose(const Match& match, PlayerIndex, Rng& rng) {
+    std::vector<DieIndex> best;
+    double bestEstimate = 0;
+    for (DieIndex d : match.freeDice()) {
+        const double e = estimate(match, d);
+        if (best.empty() || e > bestEstimate) {
+            best = {d};
+            bestEstimate = e;
+        } else if (e == bestEstimate) {
+            best.push_back(d);
+        }
+    }
+    return chooseUniformly(best, rng);
+}
+
+namespace {
+
 std::map<std::string, BotFactory>& registry() {
     static std::map<std::string, BotFactory> r = {
         {"greedy", [] { return std::make_unique<GreedyMeanBot>(); }},
         {"random", [] { return std::make_unique<RandomBot>(); }},
+        {"running-mean", [] { return std::make_unique<RunningMeanBot>(); }},
     };
     return r;
 }

@@ -340,12 +340,13 @@ public:
 void testBotRegistry() {
     CHECK(makeBot("greedy") != nullptr);
     CHECK(makeBot("random") != nullptr);
+    CHECK(makeBot("running-mean") != nullptr);
     CHECK(makeBot("nope") == nullptr);
     registerBot("zero", [] { return std::make_unique<AlwaysZeroBot>(); });
     auto bot = makeBot("zero");
     CHECK(bot && bot->name() == "zero");
     const auto names = botNames();
-    CHECK(names.size() == 3);
+    CHECK(names.size() == 4); // greedy, random, running-mean, zero
 }
 
 // --- more than two dice ------------------------------------------------------
@@ -922,6 +923,83 @@ void testMatchLevels() {
     CHECK(refused);
 }
 
+// The running-mean bot: the visible face average as a prior, plus the die's
+// rolls since its faces last changed; it learns loaded dice that greedy
+// can't tell apart.
+void testRunningMeanBot() {
+    // Prior only, before any roll.
+    MatchConfig c;
+    c.seed = 3;
+    c.targetScore = 1e9;
+    c.dice = {standardDie(ShapeId::D6, "a", {}), standardDie(ShapeId::D8, "b", {})};
+    Match fresh(c, std::make_unique<FixedFirstPicker>(0));
+    fresh.startTurn();
+    CHECK(RunningMeanBot::estimate(fresh, 0) == 3.5 && RunningMeanBot::estimate(fresh, 1) == 4.5);
+
+    // Scripted rolls move the estimate toward what was seen.
+    Match scripted(scriptedConfig({6}, {1}, 1e9), std::make_unique<FixedFirstPicker>(0));
+    for (int i = 0; i < 4; ++i) playTurn(scripted, 0), scripted.nextTurn();
+    scripted.startTurn();
+    // Scripted dice list no faces: the prior is the distribution mean (6 and 1).
+    CHECK(std::fabs(RunningMeanBot::estimate(scripted, 0) - 6) < 1e-12);
+
+    // Level 4: observations from before a die's faces changed don't count.
+    c.level = 4;
+    c.loading = 0.5;
+    Match l4(c, std::make_unique<FixedFirstPicker>(0));
+    bool resets = true;
+    for (int turn = 1; turn <= 40; ++turn) {
+        l4.startTurn();
+        const bool changed = turn > 1 && [&] {
+            const auto& prev = l4.history().back().facesOfDie[0];
+            const auto& now = l4.faceValues(0);
+            for (std::size_t i = 0; i < now.size(); ++i)
+                if (prev[i]->numberize() != now[i]->numberize()) return true;
+            return false;
+        }();
+        if (changed) resets = resets && RunningMeanBot::estimate(l4, 0) == l4.visibleMean(0);
+        l4.pick(0, 0);
+        l4.roll();
+        l4.reveal();
+        l4.nextTurn();
+    }
+    CHECK(resets);
+
+    // Level 2 (standard faces, hidden weights after the switch): greedy can
+    // only guess between two d6, the running mean picks the truly better die
+    // well over half the time.
+    int right = 0, turns = 0;
+    for (uint64_t seed = 1; seed <= 40; ++seed) {
+        MatchConfig two;
+        two.seed = seed;
+        two.targetScore = 1e9;
+        two.level = 2;
+        two.loading = 0.3;
+        two.dice = {standardDie(ShapeId::D6, "a", {}), standardDie(ShapeId::D6, "b", {})};
+        Match m(two, std::make_unique<FixedFirstPicker>(1));
+        RunningMeanBot bot;
+        Rng rng(seed);
+        for (int turn = 1; turn <= 60; ++turn) {
+            m.startTurn();
+            const DieIndex pick = bot.choose(m, 1, rng);
+            if (turn > 20) {
+                double mean[2] = {0, 0};
+                for (int d = 0; d < 2; ++d)
+                    for (std::size_t f = 0; f < 6; ++f)
+                        mean[d] += m.hiddenWeights(d)[f] * m.faceValues(d)[f]->numberize();
+                right += mean[pick] >= mean[1 - pick];
+                ++turns;
+            }
+            m.pick(1, pick);
+            m.roll();
+            m.reveal();
+            m.nextTurn();
+        }
+    }
+    CHECK(right > turns * 0.7);
+    std::printf("  running mean picks the better loaded die %.0f%% of the time\n", 100.0 * right / turns);
+}
+
 } // namespace
 
 int main() {
@@ -960,6 +1038,7 @@ int main() {
         {"schedule determinism", testScheduleDeterminism},
         {"loading", testLoading},
         {"match levels", testMatchLevels},
+        {"running-mean bot", testRunningMeanBot},
     };
     for (const auto& [name, fn] : tests) {
         const int before = g_failures;

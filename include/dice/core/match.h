@@ -62,6 +62,7 @@ struct TurnRecord {
     uint64_t throwSeed = 0;
     std::vector<ValuePtr> valueOfDie;
     std::vector<int> faceOfDie;
+    std::vector<std::vector<ValuePtr>> facesOfDie; // the visible face values in effect (never the weights)
     std::array<double, kNumPlayers> scoresAfter{};
 };
 

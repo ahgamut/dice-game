@@ -18,7 +18,7 @@ equal totals mean play continues.
 
 | Action | Mouse | Keys |
 |---|---|---|
-| Choose the dice and target (start screen) | the shape counters (2 to 6 dice) and target slider | |
+| Choose the dice, level and target (start screen) | the shape counters (2 to 6 dice), level buttons, loading and target sliders | |
 | Start a game (start screen) | Start | Space / Enter |
 | Take a die (when it's your pick) | the "Take" buttons, or click a die | 1 to 6 (the die's place in the tray) |
 | Roll | Roll | Space / Enter |
@@ -29,7 +29,9 @@ Dice get their colors at random each time the game starts (red, blue,
 green, orange, purple, teal, pink, charcoal; never two alike), and keep them
 until it closes.
 
-The Settings window (button on the scoreboard) chooses the bot and the seed
+The Settings window (button on the scoreboard) chooses the bot (greedy goes
+by the faces' average, running-mean also learns from the rolls it sees,
+random picks blindly) and the seed
 for the next game, the roll speed and bot thinking time, the shadow options,
 and has a debug section (gravity, trajectory overlay, GL info).
 
@@ -137,7 +139,7 @@ dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--
 dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--chain] [--verbose]   (in every build with Jolt: not cli/web-cli)
 ```
 
-`NAME` is `human` or a registered bot (`greedy`, `random`), and
+`NAME` is `human` or a registered bot (`greedy`, `random`, `running-mean`), and
 `--interactive` makes player 0 human. `LIST` is the dice on the table, such as
 `d6,d20,d4` (2 to 6 dice; the default is a red and a blue d6). `play` prints one line per turn,
 `stats` checks the value distributions and win rates over many games, and

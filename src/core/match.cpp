@@ -147,8 +147,10 @@ void Match::reveal() {
     for (PlayerIndex p = 0; p < kNumPlayers; ++p)
         scores_[p] += roll_.valueOfDie[static_cast<std::size_t>(dieOfPlayer_[p])]->numberize();
 
-    history_.push_back(
-        TurnRecord{turn_, firstPicker_, dieOfPlayer_, roll_.throwSeed, roll_.valueOfDie, roll_.faceOfDie, scores_});
+    std::vector<std::vector<ValuePtr>> faces;
+    for (const DieFaces& f : faces_) faces.push_back(f.values);
+    history_.push_back(TurnRecord{turn_, firstPicker_, dieOfPlayer_, roll_.throwSeed, roll_.valueOfDie, roll_.faceOfDie,
+                                  std::move(faces), scores_});
 
     // First to reach the target wins. If both reach it on the same turn the
     // higher total wins; equal totals keep the match going.

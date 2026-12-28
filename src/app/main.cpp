@@ -68,6 +68,7 @@ struct AppState {
     app::GameSettings pending;
     std::array<int, kAllShapes.size()> diceCounts{0, 2, 0, 0, 0, 0};
     std::array<std::size_t, kPaletteSize> colorOrder{}; // die i gets kPalette[colorOrder[i]]
+    float loadingSlider = 0.5f; // 0 mild .. 1 strong; see loadingFromSlider
     bool randomSeed = true;
 
     // Each die's numbers as shown, and their strength, easing toward 1 or
@@ -115,8 +116,17 @@ std::vector<DieSpec> diceFromCounts(const AppState& s) {
     return dice;
 }
 
+// The start screen's unnumbered loading slider, on a log scale: the hidden
+// weights' Dirichlet concentration from 8 (nearly fair) to 0.15 (strongly
+// loaded).
+double loadingFromSlider(float t) {
+    const double mild = std::log(8.0), strong = std::log(0.15);
+    return std::exp(mild + (strong - mild) * static_cast<double>(t));
+}
+
 void startMatch(AppState& s) {
     s.pending.dice = diceFromCounts(s);
+    s.pending.loading = loadingFromSlider(s.loadingSlider);
     if (s.randomSeed) s.pending.seed = freshSeed();
     s.flow.newMatch(s.pending);
     s.gameOverShown = false;
@@ -297,8 +307,9 @@ void showScoreboard(AppState& s) {
     const Match& m = s.flow.match();
     ImGui::Text("Turn %d", m.turn());
     ImGui::SameLine();
-    ImGui::TextDisabled("first to %s", formatScore(m.config().targetScore, m.config().targetScore).c_str());
-    ImGui::SameLine(ImGui::GetFontSize() * 17);
+    ImGui::TextDisabled("first to %s, level %d", formatScore(m.config().targetScore, m.config().targetScore).c_str(),
+                        m.level());
+    ImGui::SameLine(0, ImGui::GetFontSize() * 1.5f);
     if (ImGui::SmallButton(s.showSettings ? "Hide settings" : "Settings")) s.showSettings = !s.showSettings;
     ImGui::Separator();
     scoreRow(s, kHuman);
@@ -526,6 +537,21 @@ void showStartScreen(AppState& s) {
         ImGui::TextColored(kYouColor, "Choose at least %d dice (up to %d).", kMinDice, kMaxDice);
 
     ImGui::SeparatorText("Match");
+    // Level and loading: no explanation, by design.
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("level");
+    for (int level = kMinLevel; level <= kMaxLevel; ++level) {
+        ImGui::SameLine();
+        char label[8];
+        std::snprintf(label, sizeof label, "%d", level);
+        const bool current = s.pending.level == level;
+        if (current) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        if (ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 2.2f, 0))) s.pending.level = level;
+        if (current) ImGui::PopStyleColor();
+    }
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("loading").x -
+                            ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::SliderFloat("loading", &s.loadingSlider, 0.0f, 1.0f, "");
     int target = static_cast<int>(s.pending.targetScore);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("target score").x -
                             ImGui::GetStyle().ItemInnerSpacing.x);

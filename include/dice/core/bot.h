@@ -31,6 +31,19 @@ public:
     DieIndex choose(const Match& match, PlayerIndex self, Rng& rng) override;
 };
 
+// Picks the free die with the best running estimate of its value: the
+// visible face average (worth kPriorWeight observations) blended with the
+// values the die has actually rolled since its faces last changed. Learns
+// loaded dice from what it sees; never reads hidden weights.
+class RunningMeanBot final : public Bot {
+public:
+    static constexpr double kPriorWeight = 6.0;
+    std::string name() const override { return "running-mean"; }
+    DieIndex choose(const Match& match, PlayerIndex self, Rng& rng) override;
+    // The estimate for die d (its expected value, as the bot sees it).
+    static double estimate(const Match& match, DieIndex d);
+};
+
 // Picks a free die uniformly at random.
 class RandomBot final : public Bot {
 public:
