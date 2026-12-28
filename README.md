@@ -20,7 +20,8 @@ equal totals mean play continues.
 |---|---|---|
 | Choose the dice, level and target (start screen) | the shape counters (2 to 6 dice), level buttons, loading and target sliders | |
 | Start a game (start screen) | Start | Space / Enter |
-| Take a die (when it's your pick) | the "Take" buttons, or click a die | 1 to 6 (the die's place in the tray) |
+| Take a die (when it's your pick) | the "Take" buttons | 1 to 6 (the die's place in the tray) |
+| Look at all of a die's faces (during the picks) | click the die, then drag it in its window to turn it | Escape closes |
 | Roll | Roll | Space / Enter |
 | Next turn | Next turn | Space / Enter |
 | Play again (game over) | Play again | Space / Enter |

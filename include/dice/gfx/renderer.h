@@ -48,6 +48,14 @@ public:
     const Camera& camera() const { return camera_; }
     bool hasShadowMap() const { return shadowMap_.texture() != 0; }
 
+    // Renders one die alone, centered and turned by die.pose.orientation
+    // (seen from +Z, up +Y), into an offscreen texture `size` pixels square
+    // (drawn at twice that and mipmapped for smooth edges; transparent
+    // around the die) and returns it for an ImGui::Image (flip v: GL rows
+    // go up). Call after render() so the die's labels are in the atlas.
+    // Restores the framebuffer, viewport and the state render() leaves.
+    GLuint renderDiePreview(const DieDrawable& die, int size);
+
     SceneOptions options;
 
 private:
@@ -85,6 +93,8 @@ private:
     std::array<GlMesh, kAllShapes.size()> dieMeshes_;
     std::array<float, kAllShapes.size()> occluderRadius_{};
     std::vector<uint8_t> ttf_;                // label font
+    GLuint previewFbo_ = 0, previewColor_ = 0, previewDepth_ = 0;
+    int previewSize_ = 0;
     std::map<std::string, int> atlasCells_;   // text -> atlas cell
     GlMesh tableMesh_, floorMesh_, sideWallMesh_, endWallMesh_;
     std::vector<Object> trayObjects_;

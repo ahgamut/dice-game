@@ -16,6 +16,8 @@
 #include "hello_imgui/hello_imgui.h"
 #include "imgui.h"
 
+#include <glm/gtc/quaternion.hpp>
+
 #include "dice/app/game_flow.h"
 #include "dice/core/bot.h"
 #include "dice/core/rng.h"
@@ -34,6 +36,8 @@ using Stage = GameFlow::Stage;
 
 // How fast a die's numbers fade out and in.
 constexpr float kFadeSeconds = 0.12f;
+// The inspector's die view, in font heights.
+constexpr float kInspectSize = 14.0f;
 
 constexpr ImVec4 kYouColor{0.95f, 0.75f, 0.25f, 1.0f};
 constexpr ImVec4 kBotColor{0.62f, 0.68f, 0.80f, 1.0f};
@@ -69,6 +73,12 @@ struct AppState {
     std::array<int, kAllShapes.size()> diceCounts{0, 2, 0, 0, 0, 0};
     std::array<std::size_t, kPaletteSize> colorOrder{}; // die i gets kPalette[colorOrder[i]]
     float loadingSlider = 0.5f; // 0 mild .. 1 strong; see loadingFromSlider
+
+    // The die being inspected (clicked on), or -1, and how it's turned in
+    // the inspector (as seen from the front).
+    int inspected = -1;
+    glm::quat inspectTurn{1, 0, 0, 0};
+    GLuint inspectTexture = 0;
     bool randomSeed = true;
 
     // Each die's numbers as shown, and their strength, easing toward 1 or
@@ -181,10 +191,15 @@ bool dieDisc(const AppState& s, DieIndex d, float reach, ImVec2& center, float& 
     return true;
 }
 
-// Free die under the mouse, or -1.
+// Dice can be clicked to inspect only while they're being picked.
+bool canInspect(const AppState& s) {
+    return s.flow.hasMatch() && (s.flow.stage() == Stage::HumanPick || s.flow.stage() == Stage::BotThinking);
+}
+
+// Die under the mouse, or -1.
 DieIndex dieUnderMouse(const AppState& s) {
     const ImVec2 mouse = ImGui::GetIO().MousePos;
-    for (DieIndex d : s.flow.match().freeDice()) {
+    for (DieIndex d = 0; d < s.flow.match().numDice(); ++d) {
         ImVec2 center;
         float radius;
         if (dieDisc(s, d, 1.5f, center, radius) && distance(mouse, center) <= radius) return d;
@@ -231,7 +246,8 @@ void drawSceneOverlay(AppState& s) {
         }
     }
 
-    if (s.flow.stage() == Stage::HumanPick && !ImGui::GetIO().WantCaptureMouse) {
+    // A ring under the mouse marks a die you can click to inspect.
+    if (canInspect(s) && !ImGui::GetIO().WantCaptureMouse) {
         const DieIndex d = dieUnderMouse(s);
         ImVec2 c;
         float radius;
@@ -377,9 +393,11 @@ void showActionPanel(AppState& s) {
     case Stage::HumanPick: {
         if (m.firstPicker() == kHuman) {
             bigText("You pick first: take a die");
+        ImGui::TextDisabled("Click a die on the table to look at all its faces.");
         } else {
             std::snprintf(buf, sizeof buf, "The bot took %s: take one of the rest", m.die(m.dieOf(kBotPlayer)).name.c_str());
             bigText(buf);
+            ImGui::TextDisabled("Click a die on the table to look at all its faces.");
         }
         DieIndex chosen = -1;
         // Three buttons per row; keys 1..6 follow the dice's order on the table.
@@ -391,14 +409,7 @@ void showActionPanel(AppState& s) {
             if (keys && ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + d), false)) chosen = d;
         }
         if (m.firstPicker() == kHuman)
-            ImGui::TextDisabled(m.numDice() == 2 ? "Or click a die. The bot gets the other one."
-                                                 : "Or click a die. The bot then takes one of the rest.");
-        else
-            ImGui::TextDisabled("Or click a die.");
-        if (!io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            const DieIndex d = dieUnderMouse(s);
-            if (d >= 0) chosen = d;
-        }
+            ImGui::TextDisabled(m.numDice() == 2 ? "The bot gets the other one." : "The bot then takes one of the rest.");
         if (chosen >= 0) s.flow.pick(chosen);
         break;
     }
@@ -702,10 +713,69 @@ void drawBackground(AppState& s) {
         dice.push_back({poses[d], toLinear(die.color), die.shape, s.labelStrength[d], std::move(labels)});
     }
     s.scene.render(w, h, dice);
+
+    // The inspected die, drawn alone for its window (after the scene, so its
+    // labels are in the atlas).
+    if (s.inspected >= 0 && static_cast<std::size_t>(s.inspected) < dice.size()) {
+        gfx::DieDrawable die = dice[static_cast<std::size_t>(s.inspected)];
+        die.pose.orientation = {s.inspectTurn.x, s.inspectTurn.y, s.inspectTurn.z, s.inspectTurn.w};
+        die.labelStrength = 1;
+        s.inspectTexture = s.scene.renderDiePreview(die, static_cast<int>(kInspectSize * ImGui::GetFontSize() * io.DisplayFramebufferScale.x));
+    }
+}
+
+// Clicking a die during the picks opens it in the inspector, turned the way
+// the table camera sees it.
+void handleDieClick(AppState& s) {
+    if (!canInspect(s) || ImGui::GetIO().WantCaptureMouse || !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return;
+    const DieIndex d = dieUnderMouse(s);
+    if (d < 0) return;
+    const sim::Quatf q = s.flow.dicePoses()[static_cast<std::size_t>(d)].orientation;
+    s.inspected = d;
+    s.inspectTurn = glm::normalize(glm::quat_cast(glm::mat3(s.scene.camera().view)) * glm::quat(q.w, q.x, q.y, q.z));
+}
+
+// The inspector: the die drawn large; drag to turn it. It closes once the
+// picks are made.
+void showInspector(AppState& s) {
+    if (s.inspected < 0) return;
+    if (!canInspect(s) || s.inspected >= s.flow.match().numDice()) {
+        s.inspected = -1;
+        return;
+    }
+    const DieSpec& die = s.flow.match().die(s.inspected);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 12, vp->WorkPos.y + vp->WorkSize.y * 0.35f),
+                            ImGuiCond_FirstUseEver, ImVec2(1, 0.5f));
+    bool open = true;
+    const std::string title = die.name + "###inspect";
+    if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        const float side = kInspectSize * ImGui::GetFontSize();
+        ImGui::InvisibleButton("##turn", ImVec2(side, side));
+        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+        if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        if (ImGui::IsItemActive()) {
+            // Turn about the view's axes: sideways drags spin it around the
+            // vertical, up/down drags tip it toward or away from you.
+            const ImVec2 delta = ImGui::GetIO().MouseDelta;
+            const float k = 3.0f / side;
+            s.inspectTurn = glm::normalize(glm::angleAxis(delta.x * k, glm::vec3(0, 1, 0)) *
+                                           glm::angleAxis(delta.y * k, glm::vec3(1, 0, 0)) * s.inspectTurn);
+        }
+        if (s.inspectTexture)
+            ImGui::GetWindowDrawList()->AddImage(static_cast<ImTextureID>(s.inspectTexture), lo, hi, ImVec2(0, 1),
+                                                 ImVec2(1, 0));
+        ImGui::TextDisabled("Drag to turn it.");
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape))
+            open = false;
+    }
+    ImGui::End();
+    if (!open) s.inspected = -1;
 }
 
 void showGui(AppState& s) {
     drawSceneOverlay(s);
+    if (!s.startScreen) handleDieClick(s);
     if (s.flow.hasMatch()) {
         showScoreboard(s);
         if (!s.startScreen) showActionPanel(s);
@@ -713,6 +783,7 @@ void showGui(AppState& s) {
     }
     showStartScreen(s);
     showSettings(s);
+    showInspector(s);
 }
 
 } // namespace

@@ -1,6 +1,7 @@
 #include "dice/gfx/renderer.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -337,6 +338,11 @@ void SceneRenderer::shutdown() {
     sideWallMesh_.destroy();
     endWallMesh_.destroy();
     shadowMap_.destroy();
+    if (previewFbo_) glDeleteFramebuffers(1, &previewFbo_);
+    if (previewColor_) glDeleteTextures(1, &previewColor_);
+    if (previewDepth_) glDeleteRenderbuffers(1, &previewDepth_);
+    previewFbo_ = previewColor_ = previewDepth_ = 0;
+    previewSize_ = 0;
     if (atlas_) glDeleteTextures(1, &atlas_);
     if (program_) glDeleteProgram(program_);
     if (depthProgram_) glDeleteProgram(depthProgram_);
@@ -491,6 +497,103 @@ void SceneRenderer::render(int width, int height, const std::vector<DieDrawable>
     glUseProgram(0);
     glDisable(GL_CULL_FACE);
     glDisable(GL_DEPTH_TEST);
+}
+
+GLuint SceneRenderer::renderDiePreview(const DieDrawable& die, int size) {
+    if (!program_ || size <= 0) return 0;
+    const int pixels = 2 * size;
+    GLint previousFbo = 0, previousViewport[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
+    glGetIntegerv(GL_VIEWPORT, previousViewport);
+
+    if (pixels != previewSize_) {
+        if (!previewFbo_) glGenFramebuffers(1, &previewFbo_);
+        if (!previewColor_) glGenTextures(1, &previewColor_);
+        if (!previewDepth_) glGenRenderbuffers(1, &previewDepth_);
+        glBindTexture(GL_TEXTURE_2D, previewColor_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, pixels, pixels, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindRenderbuffer(GL_RENDERBUFFER, previewDepth_);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, pixels, pixels);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, previewFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, previewColor_, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, previewDepth_);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
+            return 0;
+        }
+        previewSize_ = pixels;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, previewFbo_);
+    glViewport(0, 0, pixels, pixels);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glFrontFace(GL_CCW);
+
+    // Framed so the die's farthest corner fits with a margin.
+    const sim::ShapeGeometry& g = sim::shapeGeometry(die.shape);
+    float radius = 0;
+    for (const sim::Vec3f& v : g.vertices) radius = std::max(radius, std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
+    radius *= dieEdge_;
+    const float fov = glm::radians(30.0f);
+    const float distance = 1.15f * radius / std::sin(fov / 2);
+    const glm::vec3 eye(0, 0, distance);
+    const glm::mat4 viewProj = glm::perspective(fov, 1.0f, 0.1f * distance, 4 * distance) *
+                               glm::lookAt(eye, glm::vec3(0), glm::vec3(0, 1, 0));
+
+    glUseProgram(program_);
+    glUniformMatrix4fv(u_.viewProj, 1, GL_FALSE, glm::value_ptr(viewProj));
+    glUniformMatrix4fv(u_.lightViewProj, 1, GL_FALSE, glm::value_ptr(glm::mat4(1)));
+    glUniform3fv(u_.eye, 1, glm::value_ptr(eye));
+    glUniform3f(u_.lightDir, -0.4f, 0.8f, 0.7f); // upper left, in front: fixed as the die turns
+    glUniform3f(u_.lightColor, 1.0f, 0.95f, 0.88f);
+    glUniform3f(u_.skyColor, 0.30f, 0.32f, 0.38f);
+    glUniform3f(u_.groundColor, 0.10f, 0.08f, 0.06f);
+    glUniform3f(u_.labelColor, 0.92f, 0.92f, 0.88f);
+    glUniform2f(u_.viewport, static_cast<float>(pixels), static_cast<float>(pixels));
+    glUniform1i(u_.useShadows, 0);
+    glUniform1f(u_.shadowNormalOffset, 0);
+    const glm::vec4 noOccluders[kMaxOccluders] = {};
+    glUniform4fv(u_.occluders, kMaxOccluders, glm::value_ptr(noOccluders[0]));
+    glUniform1i(u_.creaseAo, 0);
+    glUniform2f(u_.atlasGrid, static_cast<float>(kLabelAtlasColumns), static_cast<float>(kLabelAtlasRows));
+    glUniform1i(u_.useLabels, 1);
+    glUniform1f(u_.labelStrength, 1.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, atlas_);
+    GLint cells[20];
+    for (std::size_t slot = 0; slot < 20; ++slot) {
+        const auto it = slot < die.labels.size() ? atlasCells_.find(die.labels[slot]) : atlasCells_.end();
+        cells[slot] = it == atlasCells_.end() ? -1 : it->second;
+    }
+    glUniform1iv(u_.faceLabel, 20, cells);
+    const sim::Quatf& o = die.pose.orientation;
+    drawObject({&dieMeshes_[shapeIndex(die.shape)], glm::mat4_cast(glm::quat(o.w, o.x, o.y, o.z)), die.color, kPlastic,
+                0.55f, 80});
+
+    glBindTexture(GL_TEXTURE_2D, previewColor_);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindVertexArray(0);
+    glUseProgram(0);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
+    glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+    return previewColor_;
 }
 
 } // namespace dice::gfx
