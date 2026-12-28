@@ -16,7 +16,7 @@ DieIndex GreedyMeanBot::choose(const Match& match, PlayerIndex, Rng& rng) {
     std::vector<DieIndex> best;
     double bestMean = 0;
     for (DieIndex d : match.freeDice()) {
-        const double mean = match.die(d).distribution->mean();
+        const double mean = match.visibleMean(d); // the face average: never the hidden odds
         if (best.empty() || mean > bestMean) {
             best = {d};
             bestMean = mean;

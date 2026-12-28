@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <functional>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -15,6 +17,7 @@
 #include "dice/core/detmath.h"
 #include "dice/core/die.h"
 #include "dice/core/distribution.h"
+#include "dice/core/levels.h"
 #include "dice/core/match.h"
 #include "dice/core/rng.h"
 #include "dice/core/value.h"
@@ -649,6 +652,276 @@ void testVariateMoments() {
     CHECK(refused);
 }
 
+// --- levels ------------------------------------------------------------------------
+
+std::vector<double> numbersOf(const std::vector<ValuePtr>& values) {
+    std::vector<double> out;
+    for (const ValuePtr& v : values) out.push_back(v->numberize());
+    return out;
+}
+
+bool sameFaces(const DieFaces& a, const DieFaces& b) {
+    return numbersOf(a.values) == numbersOf(b.values) && a.weights == b.weights && a.uniform == b.uniform;
+}
+
+void testFaceFamilies() {
+    Rng rng(77);
+    for (ShapeId shape : kAllShapes) {
+        const int n = faceCount(shape);
+        const int lo = shape == ShapeId::D10 ? 0 : 1;
+        const double mu = lo + (n - 1) / 2.0;
+        for (int f = 0; f < kFaceFamilyCount; ++f) {
+            const auto family = static_cast<FaceFamily>(f);
+            double sum = 0, sum3 = 0;
+            int count = 0;
+            bool sized = true, bounded = true, nearStd = true;
+            std::vector<double> all;
+            for (int k = 0; k < 3000; ++k) {
+                const std::vector<int64_t> faces = sampleFaceValues(rng, shape, family);
+                sized = sized && static_cast<int>(faces.size()) == n;
+                int changed = 0;
+                for (int i = 0; i < n; ++i) {
+                    const auto v = static_cast<double>(faces[static_cast<std::size_t>(i)]);
+                    sum += v;
+                    all.push_back(v);
+                    ++count;
+                    if (family == FaceFamily::Shifted) bounded = bounded && v >= -3 && v <= 3 + 2 * n;
+                    if (family == FaceFamily::NearStandard) {
+                        const double d = v - (lo + i);
+                        changed += d != 0;
+                        nearStd = nearStd && std::fabs(d) <= 3;
+                    }
+                }
+                if (family == FaceFamily::NearStandard) nearStd = nearStd && changed >= 1 && changed <= 3;
+            }
+            const double mean = sum / count;
+            for (double v : all) sum3 += (v - mean) * (v - mean) * (v - mean);
+            CHECK(sized);
+            CHECK(bounded);
+            CHECK(nearStd);
+            // Bell, skewed, risky and near-standard are centered near the standard mean.
+            if (family != FaceFamily::Shifted) CHECK(std::fabs(mean - mu) < 0.08 * n + 0.15);
+            // Risky has heavier tails than bell (third moment magnitude aside, its spread).
+            (void)sum3;
+        }
+    }
+    // Risky spreads far wider than bell on the same die.
+    auto spread = [&](FaceFamily family) {
+        double s1 = 0, s2 = 0;
+        int c = 0;
+        for (int k = 0; k < 3000; ++k)
+            for (int64_t v : sampleFaceValues(rng, ShapeId::D6, family)) {
+                s1 += static_cast<double>(v);
+                s2 += static_cast<double>(v) * static_cast<double>(v);
+                ++c;
+            }
+        return std::sqrt(s2 / c - (s1 / c) * (s1 / c));
+    };
+    CHECK(spread(FaceFamily::Risky) > 3 * spread(FaceFamily::Bell));
+}
+
+void testStandardFaces() {
+    for (ShapeId shape : kAllShapes) {
+        const DieFaces f = standardFaces(shape);
+        const auto v = numbersOf(f.values);
+        CHECK(static_cast<int>(v.size()) == faceCount(shape) && f.uniform);
+        CHECK(v.front() == (shape == ShapeId::D10 ? 0 : 1));
+        double total = 0;
+        for (double w : f.weights) total += w;
+        CHECK(std::fabs(total - 1) < 1e-12);
+    }
+}
+
+const std::vector<ShapeId> kLevelShapes{ShapeId::D6, ShapeId::D20, ShapeId::D4, ShapeId::D10};
+
+// The turn on which every die stops matching its turn-1 faces (0: never).
+int firstChange(LevelSchedule& s, std::size_t die, int upTo) {
+    for (int t = 2; t <= upTo; ++t)
+        if (!sameFaces(s.turn(t)[die], s.turn(t - 1)[die])) return t;
+    return 0;
+}
+
+void testLevel2() {
+    for (uint64_t seed = 1; seed <= 30; ++seed) {
+        LevelSchedule s(2, seed, kLevelShapes, 1.0);
+        const int t = firstChange(s, 0, 20);
+        CHECK(t >= 2 && t <= 5);
+        if (t < 2 || t > 5) continue;
+        for (std::size_t d = 0; d < kLevelShapes.size(); ++d) {
+            // Fair standard dice before the switch, all switching together,
+            // standard values with loaded weights after, fixed from then on.
+            const DieFaces before = s.turn(t - 1)[d], after = s.turn(t)[d];
+            CHECK(sameFaces(before, standardFaces(kLevelShapes[d])));
+            CHECK(firstChange(s, d, 20) == t);
+            CHECK(!after.uniform && numbersOf(after.values) == numbersOf(standardFaces(kLevelShapes[d]).values));
+            CHECK(sameFaces(s.turn(20)[d], after));
+        }
+    }
+}
+
+void testLevel3() {
+    for (uint64_t seed = 1; seed <= 30; ++seed) {
+        LevelSchedule s(3, seed, kLevelShapes, 1.0);
+        // The shared switch turn: the earliest change of any die (a die's
+        // sampled faces can, rarely, equal its standard ones).
+        int t = 0;
+        for (std::size_t d = 0; d < kLevelShapes.size(); ++d) {
+            const int c = firstChange(s, d, 20);
+            if (c && (!t || c < t)) t = c;
+        }
+        CHECK(t >= 2 && t <= 5);
+        if (t < 2 || t > 5) continue;
+        for (std::size_t d = 0; d < kLevelShapes.size(); ++d) {
+            const DieFaces first = s.turn(1)[d], after = s.turn(t)[d];
+            // Loaded from turn 1 on standard values; the values switch at t
+            // for every die (keeping the weights), then never change.
+            CHECK(!first.uniform);
+            CHECK(numbersOf(first.values) == numbersOf(standardFaces(kLevelShapes[d]).values));
+            const int c = firstChange(s, d, 20);
+            CHECK(c == t || (c == 0 && numbersOf(after.values) == numbersOf(first.values)));
+            CHECK(after.weights == first.weights);
+            CHECK(sameFaces(s.turn(20)[d], after));
+        }
+    }
+}
+
+void testLevel4() {
+    int laterTogether = 0, laterChanges = 0;
+    for (uint64_t seed = 1; seed <= 30; ++seed) {
+        LevelSchedule s(4, seed, kLevelShapes, 1.0);
+        std::vector<std::vector<int>> changeTurns(kLevelShapes.size());
+        for (std::size_t d = 0; d < kLevelShapes.size(); ++d) {
+            CHECK(!s.turn(1)[d].uniform);
+            int last = 1;
+            for (int t = 2; t <= 40; ++t) {
+                const DieFaces &a = s.turn(t - 1)[d], &b = s.turn(t)[d];
+                if (sameFaces(a, b)) continue;
+                // Faces and weights change together, every 2-5 turns.
+                CHECK(a.weights != b.weights);
+                CHECK(t - last >= 2 && t - last <= 5);
+                changeTurns[d].push_back(t);
+                last = t;
+            }
+            CHECK(40 - last <= 5);
+        }
+        // After turn 1 each die has its own schedule: changes don't all line up.
+        for (int t : changeTurns[0]) {
+            ++laterChanges;
+            bool all = true;
+            for (std::size_t d = 1; d < kLevelShapes.size(); ++d)
+                all = all && std::find(changeTurns[d].begin(), changeTurns[d].end(), t) != changeTurns[d].end();
+            laterTogether += all;
+        }
+    }
+    CHECK(laterChanges > 100 && laterTogether < laterChanges / 4);
+}
+
+void testScheduleDeterminism() {
+    // Same inputs, same schedule, whatever order the turns are asked for in.
+    LevelSchedule a(4, 99, kLevelShapes, 0.7), b(4, 99, kLevelShapes, 0.7);
+    const std::vector<DieFaces> late = b.turn(25);
+    bool same = true;
+    for (int t = 1; t <= 25; ++t)
+        for (std::size_t d = 0; d < kLevelShapes.size(); ++d) same = same && sameFaces(a.turn(t)[d], b.turn(t)[d]);
+    CHECK(same);
+    for (std::size_t d = 0; d < kLevelShapes.size(); ++d) CHECK(sameFaces(late[d], a.turn(25)[d]));
+    // A different seed differs; loading changes the weights.
+    LevelSchedule c(4, 100, kLevelShapes, 0.7), e(4, 99, kLevelShapes, 5.0);
+    CHECK(!sameFaces(c.turn(1)[0], a.turn(1)[0]));
+    CHECK(a.turn(1)[0].weights != e.turn(1)[0].weights);
+    bool refused = false;
+    try {
+        LevelSchedule bad(1, 1, kLevelShapes, 1.0);
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    CHECK(refused);
+
+    // Golden fingerprint of a level-4 schedule (also checked under node:
+    // native and wasm agree).
+    uint64_t h = 0xcbf29ce484222325ull;
+    LevelSchedule g(4, 2026, kLevelShapes, 0.8);
+    for (int t = 1; t <= 30; ++t)
+        for (const DieFaces& f : g.turn(t)) {
+            for (double v : numbersOf(f.values)) h = (h ^ bitsOf(v)) * 0x100000001b3ull;
+            for (double w : f.weights) h = (h ^ bitsOf(w)) * 0x100000001b3ull;
+        }
+    std::printf("  level 4 fingerprint %016llx\n", static_cast<unsigned long long>(h));
+    CHECK(h == 0x97ace8ca7dee0878ull);
+}
+
+// Loading: small concentrations load the dice harder (the top face's weight).
+void testLoading() {
+    auto topWeight = [](double loading) {
+        double total = 0;
+        for (uint64_t seed = 1; seed <= 200; ++seed) {
+            LevelSchedule s(3, seed, {ShapeId::D6}, loading);
+            const auto& w = s.turn(1)[0].weights;
+            total += *std::max_element(w.begin(), w.end());
+        }
+        return total / 200;
+    };
+    const double strong = topWeight(0.2), flat = topWeight(1.0), mild = topWeight(8.0);
+    CHECK(strong > flat && flat > mild && mild > 1.0 / 6);
+    CHECK(strong > 0.6 && mild < 0.3);
+}
+
+// Matches on levels 2+: values come from the faces in effect, by their
+// hidden weights; level 1 is unchanged.
+void testMatchLevels() {
+    MatchConfig c;
+    c.seed = 11;
+    c.targetScore = 1e9; // never ends
+    c.dice = {standardDie(ShapeId::D6, "a", {}), standardDie(ShapeId::D6, "b", {})};
+    c.level = 3;
+    c.loading = 0.3;
+    Match m(c, std::make_unique<FixedFirstPicker>(0));
+    std::map<double, int> counts;
+    std::vector<double> lastValues;
+    bool consistent = true;
+    for (int turn = 1; turn <= 3000; ++turn) {
+        m.startTurn();
+        m.pick(0, 0);
+        const RollRequest& r = m.roll();
+        const int face = r.faceOfDie[0];
+        consistent = consistent && face >= 0 && static_cast<std::size_t>(face) < m.faceValues(0).size() &&
+                     m.faceValues(0)[static_cast<std::size_t>(face)]->numberize() == r.valueOfDie[0]->numberize();
+        if (turn > 10) ++counts[static_cast<double>(face)];
+        lastValues = numbersOf(m.faceValues(0));
+        m.reveal();
+        m.nextTurn();
+    }
+    CHECK(consistent);
+    // After the switch, face frequencies follow the hidden weights.
+    bool follows = true;
+    const auto& w = m.hiddenWeights(0);
+    for (std::size_t f = 0; f < w.size(); ++f)
+        follows = follows && std::fabs(counts[static_cast<double>(f)] / 2990.0 - w[f]) < 0.035;
+    CHECK(follows);
+    // The visible mean is the plain face average, not the weighted one.
+    double plain = 0;
+    for (double v : lastValues) plain += v;
+    CHECK(std::fabs(m.visibleMean(0) - plain / lastValues.size()) < 1e-12);
+
+    // Level 1 records face indices too (for the standard dice).
+    MatchConfig one = c;
+    one.level = 1;
+    Match l1(one, std::make_unique<FixedFirstPicker>(0));
+    l1.startTurn();
+    l1.pick(0, 1);
+    const RollRequest& r = l1.roll();
+    CHECK(r.faceOfDie[0] == static_cast<int>(r.valueOfDie[0]->numberize()) - 1);
+    bool refused = false;
+    try {
+        MatchConfig bad = c;
+        bad.level = kMaxLevel + 1;
+        Match x(bad);
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    CHECK(refused);
+}
+
 } // namespace
 
 int main() {
@@ -679,6 +952,14 @@ int main() {
         {"detLog/detExp accuracy", testDetMathAccuracy},
         {"detLog/detExp golden bits", testDetMathGolden},
         {"variate moments", testVariateMoments},
+        {"standard faces", testStandardFaces},
+        {"face families", testFaceFamilies},
+        {"level 2 schedule", testLevel2},
+        {"level 3 schedule", testLevel3},
+        {"level 4 schedule", testLevel4},
+        {"schedule determinism", testScheduleDeterminism},
+        {"loading", testLoading},
+        {"match levels", testMatchLevels},
     };
     for (const auto& [name, fn] : tests) {
         const int before = g_failures;

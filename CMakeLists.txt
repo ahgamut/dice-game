@@ -44,6 +44,7 @@ add_library(dice_core STATIC
   src/core/detmath.cpp
   src/core/die.cpp
   src/core/distribution.cpp
+  src/core/levels.cpp
   src/core/match.cpp
   src/core/rng.cpp
   src/core/value.cpp

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "dice/core/die.h"
+#include "dice/core/levels.h"
 #include "dice/core/rng.h"
 #include "dice/core/value.h"
 
@@ -37,6 +38,11 @@ struct MatchConfig {
     uint64_t seed = 0;
     double targetScore = 30.0;
     std::vector<DieSpec> dice; // kMinDice..kMaxDice
+    // Level 1 rolls each die's distribution. Higher levels ignore the
+    // distributions: a LevelSchedule gives each die's faces and hidden
+    // weights per turn, `loading` being the weights' Dirichlet concentration.
+    int level = 1;
+    double loading = 1.0;
 };
 
 // Everything needed to animate and later reveal one roll. Every die gets a
@@ -45,6 +51,7 @@ struct RollRequest {
     int turn = 0;
     uint64_t throwSeed = 0;
     std::vector<ValuePtr> valueOfDie;
+    std::vector<int> faceOfDie; // index into the die's faces this turn (-1: not one of its listed faces)
     std::array<DieIndex, kNumPlayers> dieOfPlayer{};
 };
 
@@ -54,6 +61,7 @@ struct TurnRecord {
     std::array<DieIndex, kNumPlayers> dieOfPlayer{};
     uint64_t throwSeed = 0;
     std::vector<ValuePtr> valueOfDie;
+    std::vector<int> faceOfDie;
     std::array<double, kNumPlayers> scoresAfter{};
 };
 
@@ -95,7 +103,16 @@ public:
 
     Phase phase() const { return phase_; }
     const MatchConfig& config() const { return config_; }
+    int level() const { return config_.level; }
     int numDice() const { return static_cast<int>(config_.dice.size()); }
+
+    // What players can see of a die this turn: its face values (in face
+    // order) and their plain average. Set by startTurn().
+    const std::vector<ValuePtr>& faceValues(DieIndex d) const { return faces_[static_cast<std::size_t>(d)].values; }
+    double visibleMean(DieIndex d) const;
+    // The faces' hidden probabilities this turn. For tests and dev tools
+    // only: nothing a player (or bot) sees may depend on them.
+    const std::vector<double>& hiddenWeights(DieIndex d) const { return faces_[static_cast<std::size_t>(d)].weights; }
     const DieSpec& die(DieIndex d) const { return config_.dice[static_cast<std::size_t>(d)]; }
 
     // 1-based; counts the turn in progress.
@@ -125,6 +142,8 @@ private:
 
     MatchConfig config_;
     std::unique_ptr<TurnStartPolicy> turnStart_;
+    std::unique_ptr<LevelSchedule> schedule_; // levels >= 2
+    std::vector<DieFaces> faces_;             // this turn
 
     Phase phase_ = Phase::TurnStart;
     int turn_ = 1;

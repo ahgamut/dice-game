@@ -23,7 +23,8 @@ public:
     virtual DieIndex choose(const Match& match, PlayerIndex self, Rng& rng) = 0;
 };
 
-// Picks the free die with the highest expected value; ties broken at random.
+// Picks the free die whose faces average highest (what a player can see,
+// not the hidden weights); ties broken at random.
 class GreedyMeanBot final : public Bot {
 public:
     std::string name() const override { return "greedy"; }

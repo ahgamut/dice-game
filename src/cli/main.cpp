@@ -1,7 +1,8 @@
 // dice_cli: headless driver for the dice game rules.
 //
-//   dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]
-//   dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]
+//   dice_cli play  [--seed S] [--target X] [--dice LIST] [--level L] [--loading A] [--p0 NAME] [--p1 NAME] [--interactive]
+//   dice_cli stats [--seed S] [--target X] [--dice LIST] [--level L] [--loading A] [--p0 NAME] [--p1 NAME] [--games N]
+//   dice_cli faces [--seed S] [--dice LIST] [--samples N]
 //   dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--chain] [--verbose]   (when built with dice_sim)
 //
 // NAME is "human" or a registered bot name. LIST is the dice on the table,
@@ -9,7 +10,9 @@
 // every roll from the hand; with --chain each roll starts where the last one
 // left the dice, as in the game. Output for a
 // given seed is meant to be byte-identical across platforms (native vs
-// emscripten/node).
+// emscripten/node). This is a dev tool: on levels 2+ it prints the hidden
+// faces and weights the game never shows (play), and `faces` prints sample
+// faces of every face family.
 
 #include <array>
 #include <chrono>
@@ -27,6 +30,7 @@
 
 #include "dice/core/bot.h"
 #include "dice/core/die.h"
+#include "dice/core/levels.h"
 #include "dice/core/match.h"
 #include "dice/core/rng.h"
 #include "stats.h"
@@ -51,6 +55,9 @@ struct Options {
     long rolls = 200;
     bool verbose = false;
     bool chain = false;
+    int level = 1;
+    double loading = 1.0;
+    long samples = 3;
     std::vector<ShapeId> dice; // empty: the classic red and blue d6
 };
 
@@ -61,9 +68,11 @@ struct Options {
                  "  dice_cli play  [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--interactive]\n"
                  "  dice_cli stats [--seed S] [--target X] [--dice LIST] [--p0 NAME] [--p1 NAME] [--games N]\n"
                  "  dice_cli sim   [--seed S] [--rolls N] [--dice LIST] [--chain] [--verbose]\n"
+                 "  dice_cli faces [--seed S] [--dice LIST] [--samples N]\n"
+                 "play/stats also take [--level L] (1..%d) [--loading A] (Dirichlet concentration > 0).\n"
                  "LIST is %d..%d comma-separated shapes (d4 d6 d8 d10 d12 d20), default d6,d6.\n"
                  "NAME is 'human' or one of:",
-                 kMinDice, kMaxDice);
+                 kMaxLevel, kMinDice, kMaxDice);
     for (const auto& n : botNames()) std::fprintf(stderr, " %s", n.c_str());
     std::fprintf(stderr, "\n");
     std::exit(error.empty() ? 0 : 2);
@@ -91,7 +100,7 @@ Options parseArgs(int argc, char** argv) {
     Options o;
     o.command = argv[1];
     if (o.command == "-h" || o.command == "--help") usage();
-    if (o.command != "play" && o.command != "stats" && o.command != "sim")
+    if (o.command != "play" && o.command != "stats" && o.command != "sim" && o.command != "faces")
         usage("unknown command '" + o.command + "'");
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -108,6 +117,9 @@ Options parseArgs(int argc, char** argv) {
             else if (arg == "--rolls") o.rolls = std::stol(value());
             else if (arg == "--verbose") o.verbose = true;
             else if (arg == "--chain") o.chain = true;
+            else if (arg == "--level") o.level = std::stoi(value());
+            else if (arg == "--loading") o.loading = std::stod(value());
+            else if (arg == "--samples") o.samples = std::stol(value());
             else if (arg == "--dice") o.dice = parseDiceList(value());
             else if (arg == "--interactive") o.p0 = "human";
             else if (arg == "-h" || arg == "--help") usage();
@@ -118,6 +130,9 @@ Options parseArgs(int argc, char** argv) {
     }
     if (o.games <= 0) usage("--games must be positive");
     if (o.rolls <= 0) usage("--rolls must be positive");
+    if (o.level < kMinLevel || o.level > kMaxLevel) usage("--level must be 1.." + std::to_string(kMaxLevel));
+    if (!(o.loading > 0)) usage("--loading must be positive");
+    if (o.samples <= 0) usage("--samples must be positive");
     return o;
 }
 
@@ -142,10 +157,13 @@ std::array<Seat, kNumPlayers> makeSeats(const Options& o, uint64_t seed) {
 }
 
 // Dice are named by shape; repeated shapes are numbered (d6#1, d6#2).
-MatchConfig makeConfig(uint64_t seed, double target, const std::vector<ShapeId>& shapes) {
+MatchConfig makeConfig(uint64_t seed, double target, const std::vector<ShapeId>& shapes, int level = 1,
+                       double loading = 1.0) {
     MatchConfig c;
     c.seed = seed;
     c.targetScore = target;
+    c.level = level;
+    c.loading = loading;
     if (shapes.empty()) {
         c.dice = {standardD6("red", {0.80f, 0.10f, 0.10f}), standardD6("blue", {0.10f, 0.25f, 0.85f})};
         return c;
@@ -179,11 +197,13 @@ DieIndex choose(Seat& seat, const Match& m, PlayerIndex self) {
     return seat.bot ? seat.bot->choose(m, self, seat.rng) : askHuman(m);
 }
 
-// Plays one full match. `onTurn` is called after every reveal.
-template <typename OnTurn>
-void runMatch(Match& m, std::array<Seat, kNumPlayers>& seats, OnTurn&& onTurn) {
+// Plays one full match. `onStart` is called when each turn starts (its
+// faces are set), `onTurn` after every reveal.
+template <typename OnStart, typename OnTurn>
+void runMatch(Match& m, std::array<Seat, kNumPlayers>& seats, OnStart&& onStart, OnTurn&& onTurn) {
     for (;;) {
         m.startTurn();
+        onStart(m);
         while (m.phase() == Phase::AwaitingPick) {
             const PlayerIndex p = m.currentPicker();
             m.pick(p, choose(seats[p], m, p));
@@ -203,15 +223,35 @@ std::string fmt(double v) {
 }
 
 int cmdPlay(const Options& o) {
-    Match m(makeConfig(o.seed, o.target, o.dice));
+    Match m(makeConfig(o.seed, o.target, o.dice, o.level, o.loading));
     auto seats = makeSeats(o, o.seed);
 
-    std::printf("match seed=%" PRIu64 " target=%s\n", o.seed, fmt(o.target).c_str());
+    std::printf("match seed=%" PRIu64 " target=%s", o.seed, fmt(o.target).c_str());
+    if (o.level > 1) std::printf(" level=%d loading=%s", o.level, fmt(o.loading).c_str());
+    std::printf("\n");
     for (DieIndex d = 0; d < m.numDice(); ++d)
         std::printf("  die %d: %s %s\n", d, m.die(d).name.c_str(), m.die(d).distribution->describe().c_str());
     for (PlayerIndex p = 0; p < kNumPlayers; ++p) std::printf("  P%d: %s\n", p, seats[p].name.c_str());
 
-    runMatch(m, seats, [](const Match& mm) {
+    // Levels 2+: the faces and hidden weights, whenever a die's change.
+    std::vector<std::string> shown(static_cast<std::size_t>(m.numDice()));
+    auto onStart = [&](const Match& mm) {
+        if (mm.level() == 1) return;
+        for (DieIndex d = 0; d < mm.numDice(); ++d) {
+            std::string line;
+            for (const ValuePtr& v : mm.faceValues(d)) line += " " + v->displayScore().text;
+            line += " | weights";
+            char w[16];
+            for (double x : mm.hiddenWeights(d)) {
+                std::snprintf(w, sizeof w, " %.3f", x);
+                line += w;
+            }
+            if (line == shown[static_cast<std::size_t>(d)]) continue;
+            shown[static_cast<std::size_t>(d)] = line;
+            std::printf("  turn %3d %-5s faces%s\n", mm.turn(), mm.die(d).name.c_str(), line.c_str());
+        }
+    };
+    runMatch(m, seats, onStart, [](const Match& mm) {
         const TurnRecord& r = mm.history().back();
         const PlayerIndex f = r.firstPicker;
         auto value = [&](DieIndex d) { return r.valueOfDie[static_cast<std::size_t>(d)]->displayScore().text; };
@@ -281,9 +321,9 @@ int cmdStats(const Options& o) {
 
     for (long g = 0; g < o.games; ++g) {
         const uint64_t seed = deriveSeed(o.seed, kMatchStream, static_cast<uint64_t>(g));
-        Match m(makeConfig(seed, o.target, o.dice));
+        Match m(makeConfig(seed, o.target, o.dice, o.level, o.loading));
         auto seats = makeSeats(o, seed);
-        runMatch(m, seats, [&](const Match& mm) {
+        runMatch(m, seats, [](const Match&) {}, [&](const Match& mm) {
             const TurnRecord& r = mm.history().back();
             ++firstPicks[r.firstPicker];
             for (std::size_t d = 0; d < byDie.size(); ++d) byDie[d].add(r.valueOfDie[d]->numberize());
@@ -303,15 +343,19 @@ int cmdStats(const Options& o) {
     }
 
     const double n = static_cast<double>(o.games);
-    std::printf("stats seed=%" PRIu64 " games=%ld target=%s P0=%s P1=%s\n\n", o.seed, o.games,
-                fmt(o.target).c_str(), o.p0.c_str(), o.p1.c_str());
+    std::printf("stats seed=%" PRIu64 " games=%ld target=%s P0=%s P1=%s", o.seed, o.games, fmt(o.target).c_str(),
+                o.p0.c_str(), o.p1.c_str());
+    if (o.level > 1) std::printf(" level=%d loading=%s", o.level, fmt(o.loading).c_str());
+    std::printf("\n\n");
 
+    // On levels 2+ faces and weights vary from game to game: counts only.
+    const bool fixedDice = o.level == 1;
     for (std::size_t d = 0; d < dice.size(); ++d) {
         const std::string label = "die " + std::to_string(d) + " (" + dice[d].name + ")";
-        reportHistogram(label.c_str(), byDie[d], dice[d].distribution.get());
+        reportHistogram(label.c_str(), byDie[d], fixedDice ? dice[d].distribution.get() : nullptr);
     }
     // What a player receives follows one distribution only if all dice share it.
-    bool sameDice = true;
+    bool sameDice = fixedDice;
     for (const DieSpec& d : dice) sameDice = sameDice && d.distribution->describe() == dice[0].distribution->describe();
     for (PlayerIndex p = 0; p < kNumPlayers; ++p) {
         const std::string label = "value received by P" + std::to_string(p);
@@ -330,6 +374,29 @@ int cmdStats(const Options& o) {
     std::printf("turns per match: mean %.3f  max %" PRIu64 "\n", totalTurns / n, maxTurns);
     std::printf("both crossed target: decided by higher total %" PRIu64 ", tied and continued %" PRIu64 "\n",
                 bothCrossedDecided, bothCrossedTied);
+    return 0;
+}
+
+// Sample faces of every family for each die shape, with their average.
+int cmdFaces(const Options& o) {
+    const std::vector<ShapeId> shapes = o.dice.empty() ? std::vector<ShapeId>{ShapeId::D6} : o.dice;
+    std::printf("faces seed=%" PRIu64 " samples=%ld\n", o.seed, o.samples);
+    for (std::size_t s = 0; s < shapes.size(); ++s) {
+        for (int f = 0; f < kFaceFamilyCount; ++f) {
+            const auto family = static_cast<FaceFamily>(f);
+            for (long k = 0; k < o.samples; ++k) {
+                Rng rng(deriveSeed(o.seed, static_cast<uint64_t>(s * 16 + static_cast<std::size_t>(f)), static_cast<uint64_t>(k)));
+                const std::vector<int64_t> faces = sampleFaceValues(rng, shapes[s], family);
+                double sum = 0;
+                std::printf("%-4s %-13s", shapeName(shapes[s]), faceFamilyName(family));
+                for (int64_t v : faces) {
+                    std::printf(" %3" PRId64, v);
+                    sum += static_cast<double>(v);
+                }
+                std::printf("   (average %.2f)\n", sum / static_cast<double>(faces.size()));
+            }
+        }
+    }
     return 0;
 }
 
@@ -416,6 +483,7 @@ int main(int argc, char** argv) {
     try {
         if (o.command == "play") return cmdPlay(o);
         if (o.command == "stats") return cmdStats(o);
+        if (o.command == "faces") return cmdFaces(o);
 #ifdef DICE_HAVE_SIM
         return cmdSim(o);
 #else
