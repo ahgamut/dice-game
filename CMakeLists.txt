@@ -30,11 +30,12 @@ endif()
 
 if(EMSCRIPTEN)
   # Emscripten disables C++ exception catching by default; the rules engine
-  # reports invalid transitions with exceptions. WebAssembly's own exception
-  # handling is smaller and faster than the JavaScript-based -fexceptions
-  # (all current browsers and node support it).
-  add_compile_options(-fwasm-exceptions)
-  add_link_options(-fwasm-exceptions)
+  # reports invalid transitions with exceptions. Use the JavaScript-based
+  # support: -fwasm-exceptions is smaller, but its instruction set has
+  # changed between browser versions (a page built with the legacy 'try'
+  # instruction failed to render in a current browser).
+  add_compile_options(-fexceptions)
+  add_link_options(-fexceptions)
 endif()
 
 # --- core: rules, RNG, values, bots (no dependencies) -------------------------
