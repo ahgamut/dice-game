@@ -70,8 +70,8 @@ uniform vec3 uGroundColor;
 uniform float uSpecular;
 uniform float uShininess;
 uniform int uMaterial;
-uniform vec3 uGrainAxis;
-uniform vec3 uGrainOrigin;
+uniform float uGrain;
+uniform vec2 uGrainScale;
 uniform int uUseShadows;
 uniform sampler2DShadow uShadowMap;
 uniform float uShadowTexel;
@@ -106,17 +106,11 @@ vec3 feltAlbedo(vec3 base, vec3 p) {
     return base * (0.88 + 0.24 * blotch) * (0.9 + 0.2 * fiber);
 }
 
-// Solid wood: growth rings are cylinders around the board's long axis,
-// wobbled with noise; fine fibers run along the axis.
-vec3 woodAlbedo(vec3 base, vec3 p) {
-    vec3 q = p - uGrainOrigin;
-    float along = dot(q, uGrainAxis);
-    float r = length(q - along * uGrainAxis);
-    float w = r * 3.2 + 1.3 * valueNoise(vec2(along * 0.3, r * 0.7)) + 0.25 * valueNoise(vec2(along * 1.7, r * 3.0));
-    float ring = fract(w);
-    float late = smoothstep(0.55, 0.85, ring) * (1.0 - smoothstep(0.9, 1.0, ring));
-    float fiber = aaNoise(vec2(along * 1.4, r * 28.0));
-    return base * mix(1.12, 0.62, late) * (0.88 + 0.24 * fiber);
+// Wood: noise stretched along the board (per-face UVs) reads as grain streaks.
+vec3 woodAlbedo(vec3 base, vec2 uv) {
+    vec2 p = uv * uGrainScale;
+    float g = 0.6 * valueNoise(p) + 0.4 * valueNoise(p * 4.3);
+    return base * (1.0 + uGrain * (g - 0.5));
 }
 
 // Fraction of the key light reaching this point: 3x3 taps of 2x2 hardware PCF.
@@ -162,7 +156,7 @@ void main() {
     vec3 albedo = uBaseColor;
     float pip = 0.0;
     if (uMaterial == kFelt) albedo = feltAlbedo(albedo, vWorldPos);
-    else if (uMaterial == kWood) albedo = woodAlbedo(albedo, vWorldPos);
+    else if (uMaterial == kWood) albedo = woodAlbedo(albedo, vUV);
     if (uUseLabels != 0) {
         int cell = uFaceLabel[vFace];
         vec2 origin = vec2(float(cell - (cell / 3) * 3), float(cell / 3));
@@ -242,8 +236,8 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     u_.specular = loc("uSpecular");
     u_.shininess = loc("uShininess");
     u_.material = loc("uMaterial");
-    u_.grainAxis = loc("uGrainAxis");
-    u_.grainOrigin = loc("uGrainOrigin");
+    u_.grain = loc("uGrain");
+    u_.grainScale = loc("uGrainScale");
     u_.useShadows = loc("uUseShadows");
     u_.shadowMap = loc("uShadowMap");
     u_.shadowTexel = loc("uShadowTexel");
@@ -272,19 +266,15 @@ bool SceneRenderer::init(const sim::RollConfig& config, std::string& error) {
     sideWallMesh_.upload(box({t / 2, wallH / 2, d + t}));
     endWallMesh_.upload(box({w, wallH / 2, t / 2}));
 
-    // Each board's rings are centered on a virtual log below and outside
-    // it, so the visible faces show nearly straight, flat-sawn grain.
     const glm::vec3 felt(0.035f, 0.20f, 0.09f), wood(0.30f, 0.14f, 0.055f), table(0.12f, 0.06f, 0.03f);
-    const glm::vec3 x(1, 0, 0), z(0, 0, 1);
     const float wallY = config.wallHeight - wallH / 2;
-    const float logDrop = 9.0f, logOut = 1.5f;
     trayObjects_ = {
-        {&tableMesh_, translate({0, -kFloorThickness - 0.5f, 0}), table, kWood, 0.15f, 16, x, {3, -25, 11}},
+        {&tableMesh_, translate({0, -kFloorThickness - 0.5f, 0}), table, kWood, 0.15f, 16, {0.8f, 12.0f}, 0.5f},
         {&floorMesh_, translate({0, -kFloorThickness / 2, 0}), felt, kFelt, 0.0f, 1},
-        {&sideWallMesh_, translate({-(w + t / 2), wallY, 0}), wood, kWood, 0.25f, 24, z, {-(w + logOut), -logDrop, 0}},
-        {&sideWallMesh_, translate({w + t / 2, wallY, 0}), wood, kWood, 0.25f, 24, z, {w + logOut, -logDrop, 7}},
-        {&endWallMesh_, translate({0, wallY, -(d + t / 2)}), wood, kWood, 0.25f, 24, x, {2, -logDrop, -(d + logOut)}},
-        {&endWallMesh_, translate({0, wallY, d + t / 2}), wood, kWood, 0.25f, 24, x, {-4, -logDrop, d + logOut}},
+        {&sideWallMesh_, translate({-(w + t / 2), wallY, 0}), wood, kWood, 0.25f, 24, {6.0f, 1.2f}, 0.45f},
+        {&sideWallMesh_, translate({w + t / 2, wallY, 0}), wood, kWood, 0.25f, 24, {6.0f, 1.2f}, 0.45f},
+        {&endWallMesh_, translate({0, wallY, -(d + t / 2)}), wood, kWood, 0.25f, 24, {1.2f, 6.0f}, 0.45f},
+        {&endWallMesh_, translate({0, wallY, d + t / 2}), wood, kWood, 0.25f, 24, {1.2f, 6.0f}, 0.45f},
     };
     // The table and the felt lie under everything else, so they can't
     // shadow anything visible; only the walls (and the dice) cast.
@@ -331,8 +321,8 @@ void SceneRenderer::drawObject(const Object& o) {
     glUniformMatrix4fv(u_.model, 1, GL_FALSE, glm::value_ptr(o.model));
     glUniform3fv(u_.baseColor, 1, glm::value_ptr(o.color));
     glUniform1i(u_.material, o.material);
-    glUniform3fv(u_.grainAxis, 1, glm::value_ptr(o.grainAxis));
-    glUniform3fv(u_.grainOrigin, 1, glm::value_ptr(o.grainOrigin));
+    glUniform2fv(u_.grainScale, 1, glm::value_ptr(o.grainScale));
+    glUniform1f(u_.grain, o.grain);
     glUniform1f(u_.specular, o.specular);
     glUniform1f(u_.shininess, o.shininess);
     o.mesh->draw();

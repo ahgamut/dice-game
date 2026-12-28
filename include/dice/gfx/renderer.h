@@ -53,8 +53,8 @@ private:
         Material material;
         float specular;
         float shininess;
-        glm::vec3 grainAxis{0};   // wood: long axis of the board
-        glm::vec3 grainOrigin{0}; // wood: center of the (virtual) log
+        glm::vec2 grainScale{0}; // wood: grain noise frequency along the face UVs
+        float grain = 0;         // wood: grain contrast
     };
     static constexpr int kMaxOccluders = 4;
 
@@ -78,7 +78,7 @@ private:
 
     struct {
         GLint model, viewProj, lightViewProj, eye, baseColor, pipColor, useLabels, faceLabel, atlas, lightDir,
-            lightColor, skyColor, groundColor, specular, shininess, material, grainAxis, grainOrigin, useShadows,
+            lightColor, skyColor, groundColor, specular, shininess, material, grain, grainScale, useShadows,
             shadowMap, shadowTexel, shadowNormalOffset, occluders, creaseAo, trayInner, viewport;
     } u_{};
     struct {
