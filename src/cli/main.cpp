@@ -233,9 +233,11 @@ int cmdPlay(const Options& o) {
         std::printf("  die %d: %s %s\n", d, m.die(d).name.c_str(), m.die(d).distribution->describe().c_str());
     for (PlayerIndex p = 0; p < kNumPlayers; ++p) std::printf("  P%d: %s\n", p, seats[p].name.c_str());
 
-    // Levels 2+: the faces and hidden weights, whenever a die's change.
+    // Levels 2+: the faces and hidden weights, whenever a die's change (they
+    // take effect in a turn's roll, so print them after it, before the turn
+    // line).
     std::vector<std::string> shown(static_cast<std::size_t>(m.numDice()));
-    auto onStart = [&](const Match& mm) {
+    auto printFaces = [&](const Match& mm) {
         if (mm.level() == 1) return;
         for (DieIndex d = 0; d < mm.numDice(); ++d) {
             std::string line;
@@ -251,7 +253,8 @@ int cmdPlay(const Options& o) {
             std::printf("  turn %3d %-5s faces%s\n", mm.turn(), mm.die(d).name.c_str(), line.c_str());
         }
     };
-    runMatch(m, seats, onStart, [](const Match& mm) {
+    runMatch(m, seats, [](const Match&) {}, [&](const Match& mm) {
+        printFaces(mm);
         const TurnRecord& r = mm.history().back();
         const PlayerIndex f = r.firstPicker;
         auto value = [&](DieIndex d) { return r.valueOfDie[static_cast<std::size_t>(d)]->displayScore().text; };

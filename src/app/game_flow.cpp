@@ -110,6 +110,10 @@ void GameFlow::pick(DieIndex die) {
 
 void GameFlow::roll() {
     if (!canRoll()) throw std::logic_error(std::string("GameFlow::roll in stage ") + stageName(stage_));
+    // New faces take effect in the roll; until each die's label switch it
+    // keeps showing these.
+    textsBeforeRoll_.clear();
+    for (std::size_t d = 0; d < settings_.dice.size(); ++d) textsBeforeRoll_.push_back(labelTexts(d));
     const RollRequest& request = match_->roll();
     // The relabeling puts the rolled face on top: face k is painted where
     // the standard die shows value lo + k, so ask for that standard value.
@@ -202,6 +206,8 @@ double GameFlow::displayedScore(PlayerIndex p) const {
 }
 
 std::vector<std::string> GameFlow::labelTexts(std::size_t die) const {
+    if (stage_ == Stage::Rolling && die < textsBeforeRoll_.size() && playback_.time() < playback_.swapTime(die))
+        return textsBeforeRoll_[die];
     const ShapeId shape = settings_.dice[die].shape;
     const sim::ShapeGeometry& g = sim::shapeGeometry(shape);
     const std::vector<ValuePtr>& faces =

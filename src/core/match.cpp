@@ -71,7 +71,6 @@ void Match::require(Phase expected, const char* action) const {
 
 void Match::startTurn() {
     require(Phase::TurnStart, "startTurn");
-    if (schedule_) faces_ = schedule_->turn(turn_);
     Rng rng(deriveSeed(config_.seed, stream::kTurnStart, static_cast<uint64_t>(turn_)));
     const PlayerIndex first = turnStart_->chooseFirstPicker(*this, rng);
     if (first < 0 || first >= kNumPlayers) throw std::logic_error("TurnStartPolicy returned invalid player");
@@ -119,6 +118,8 @@ const RollRequest& Match::roll() {
     // dice come after it.
     roll_.valueOfDie.clear();
     roll_.faceOfDie.clear();
+    // This turn's faces and weights take effect now, after the picks.
+    if (schedule_) faces_ = schedule_->turn(turn_);
     for (std::size_t d = 0; d < config_.dice.size(); ++d) {
         const DieFaces& f = faces_[d];
         if (!schedule_) {

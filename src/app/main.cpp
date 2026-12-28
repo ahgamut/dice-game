@@ -687,8 +687,10 @@ void drawBackground(AppState& s) {
             const std::vector<std::string> target = s.flow.labelTexts(d);
             if (s.shownLabels[d].size() != target.size()) s.shownLabels[d] = target; // a new set of dice
             if (s.shownLabels[d] != target) {
-                visible = false;
-                if (s.labelStrength[d] < 0.02f) s.shownLabels[d] = target;
+                // Mid-roll (new faces at the label switch): at once, hidden
+                // in the tumble. At rest: fade out, swap, fade in.
+                if (s.flow.stage() == Stage::Rolling || s.labelStrength[d] < 0.02f) s.shownLabels[d] = target;
+                else visible = false;
             }
         }
         s.labelStrength[d] += ((visible ? 1.0f : 0.0f) - s.labelStrength[d]) * ease;

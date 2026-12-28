@@ -858,6 +858,47 @@ void testScheduleDeterminism() {
     CHECK(h == 0x681097b2b18d698bull);
 }
 
+// New faces take effect in the roll: the picks see the previous roll's
+// faces, the roll draws from (and then shows) the schedule's faces.
+void testFacesChangeInTheRoll() {
+    const std::vector<ShapeId> shapes{ShapeId::D6, ShapeId::D12};
+    MatchConfig c;
+    c.seed = 8;
+    c.targetScore = 1e9;
+    c.level = 4;
+    c.loading = 0.6;
+    c.dice = {standardDie(shapes[0], "a", {}), standardDie(shapes[1], "b", {})};
+    Match m(c, std::make_unique<FixedFirstPicker>(0));
+    LevelSchedule schedule(4, c.seed, shapes, c.loading);
+    bool pickOld = true, rollNew = true, valuesFromNew = true;
+    int changesSeen = 0;
+    for (int turn = 1; turn <= 40; ++turn) {
+        m.startTurn();
+        for (DieIndex d = 0; d < 2; ++d) {
+            const auto& old = turn == 1 ? schedule.turn(1)[static_cast<std::size_t>(d)].values
+                                        : m.history().back().facesOfDie[static_cast<std::size_t>(d)];
+            pickOld = pickOld && numbersOf(m.faceValues(d)) == numbersOf(old);
+        }
+        const std::vector<double> atPick = numbersOf(m.faceValues(0));
+        m.pick(0, 0);
+        const RollRequest& r = m.roll();
+        for (DieIndex d = 0; d < 2; ++d) {
+            const auto& now = schedule.turn(turn)[static_cast<std::size_t>(d)];
+            rollNew = rollNew && numbersOf(m.faceValues(d)) == numbersOf(now.values) && m.hiddenWeights(d) == now.weights;
+            const int face = r.faceOfDie[static_cast<std::size_t>(d)];
+            valuesFromNew = valuesFromNew && now.values[static_cast<std::size_t>(face)]->numberize() ==
+                                                 r.valueOfDie[static_cast<std::size_t>(d)]->numberize();
+        }
+        changesSeen += numbersOf(m.faceValues(0)) != atPick;
+        m.reveal();
+        m.nextTurn();
+    }
+    CHECK(pickOld);
+    CHECK(rollNew);
+    CHECK(valuesFromNew);
+    CHECK(changesSeen > 3);
+}
+
 // Loading: small concentrations load the dice harder (the top face's weight).
 void testLoading() {
     auto topWeight = [](double loading) {
@@ -951,25 +992,34 @@ void testRunningMeanBot() {
     CHECK(std::fabs(RunningMeanBot::estimate(scripted, 0) - 6) < 1e-12);
 
     // Level 4: observations from before a die's faces changed don't count.
+    // Faces change in a roll, so after it the estimate is the new faces'
+    // prior plus that one roll.
     c.level = 4;
     c.loading = 0.5;
     Match l4(c, std::make_unique<FixedFirstPicker>(0));
     bool resets = true;
+    int changes = 0;
     for (int turn = 1; turn <= 40; ++turn) {
         l4.startTurn();
-        const bool changed = turn > 1 && [&] {
-            const auto& prev = l4.history().back().facesOfDie[0];
-            const auto& now = l4.faceValues(0);
-            for (std::size_t i = 0; i < now.size(); ++i)
-                if (prev[i]->numberize() != now[i]->numberize()) return true;
-            return false;
-        }();
-        if (changed) resets = resets && RunningMeanBot::estimate(l4, 0) == l4.visibleMean(0);
+        const std::vector<double> before = numbersOf(l4.faceValues(0));
+        l4.pick(0, 0);
+        const RollRequest& r = l4.roll();
+        const bool changed = numbersOf(l4.faceValues(0)) != before;
+        const double rolled = r.valueOfDie[0]->numberize();
+        l4.reveal();
+        l4.nextTurn();
+        if (!changed) continue;
+        ++changes;
+        l4.startTurn();
+        const double want = (RunningMeanBot::kPriorWeight * l4.visibleMean(0) + rolled) / (RunningMeanBot::kPriorWeight + 1);
+        resets = resets && std::fabs(RunningMeanBot::estimate(l4, 0) - want) < 1e-9;
         l4.pick(0, 0);
         l4.roll();
         l4.reveal();
         l4.nextTurn();
+        ++turn;
     }
+    CHECK(changes > 3);
     CHECK(resets);
 
     // Level 2 (standard faces, hidden weights after the switch): greedy can
@@ -1044,6 +1094,7 @@ int main() {
         {"level 4 schedule", testLevel4},
         {"schedule determinism", testScheduleDeterminism},
         {"loading", testLoading},
+        {"faces change in the roll", testFacesChangeInTheRoll},
         {"match levels", testMatchLevels},
         {"running-mean bot", testRunningMeanBot},
     };

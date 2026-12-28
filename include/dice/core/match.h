@@ -107,11 +107,14 @@ public:
     int level() const { return config_.level; }
     int numDice() const { return static_cast<int>(config_.dice.size()); }
 
-    // What players can see of a die this turn: its face values (in face
-    // order) and their plain average. Set by startTurn().
+    // What players can see of a die: its face values (in face order) and
+    // their plain average. On levels 2+ a turn's new faces take effect in
+    // roll(): the picks are made on the faces the previous roll left, and
+    // the roll uses (and from then on shows) the new ones.
     const std::vector<ValuePtr>& faceValues(DieIndex d) const { return faces_[static_cast<std::size_t>(d)].values; }
     double visibleMean(DieIndex d) const;
-    // The faces' hidden probabilities this turn. For tests and dev tools
+    // The faces' hidden probabilities (those of the latest roll's faces, or
+    // the first turn's before any roll). For tests and dev tools
     // only: nothing a player (or bot) sees may depend on them.
     const std::vector<double>& hiddenWeights(DieIndex d) const { return faces_[static_cast<std::size_t>(d)].weights; }
     const DieSpec& die(DieIndex d) const { return config_.dice[static_cast<std::size_t>(d)]; }

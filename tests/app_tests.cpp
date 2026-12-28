@@ -231,6 +231,46 @@ void testLevelsThroughFlow() {
     }
 }
 
+// Level 3's switch: during the picks and the start of the roll the dice
+// still show the standard faces; each switches to its new numbers at its
+// mid-tumble label switch, and the reveal shows the new values.
+void testFacesSwitchMidRoll() {
+    GameSettings s;
+    s.targetScore = 1e9;
+    s.level = 3;
+    s.loading = 0.5;
+    s.dice = {standardDie(ShapeId::D8, "A", {}), standardDie(ShapeId::D6, "B", {})};
+    s.seed = 12;
+    GameFlow f;
+    f.newMatch(s);
+    const std::vector<std::string> standard = f.labelTexts(0);
+    bool switched = false;
+    for (int turn = 0; turn < 8 && !switched; ++turn) {
+        runUntilInput(f);
+        if (f.canPick()) f.pick(0);
+        runUntilInput(f);
+        CHECK(f.labelTexts(0) == standard); // the picks see the standard faces
+        f.roll();
+        CHECK(f.labelTexts(0) == standard); // the roll starts with them
+        // Just before and after die 0's label switch.
+        const float swap = f.playback().swapTime(0);
+        f.update((swap - 0.01f) / f.playbackSpeed);
+        const std::vector<std::string> beforeSwitch = f.labelTexts(0);
+        f.update(0.02f / f.playbackSpeed);
+        const std::vector<std::string> afterSwitch = f.labelTexts(0);
+        CHECK(beforeSwitch == standard);
+        runUntilInput(f);
+        CHECK(f.labelTexts(0) == afterSwitch);
+        if (afterSwitch != standard) {
+            switched = true;
+            const sim::Pose top = f.dicePoses()[0];
+            CHECK(shownText(f, 0, top) == f.match().currentRoll().valueOfDie[0]->displayScore().text);
+        }
+        if (f.canNextTurn()) f.nextTurn();
+    }
+    CHECK(switched);
+}
+
 // Every shape at once, and the dice wait at their own resting heights.
 void testSixShapesMatch() {
     GameSettings s;
@@ -423,6 +463,7 @@ int main() {
         {"four dice match", testFourDiceMatch},
         {"six shapes match", testSixShapesMatch},
         {"levels through the flow", testLevelsThroughFlow},
+        {"faces switch mid-roll", testFacesSwitchMidRoll},
         {"bot thinking and guards", testBotThinkingAndGuards},
         {"roll pacing and scores", testRollPacingAndScores},
         {"deterministic", testDeterministic},

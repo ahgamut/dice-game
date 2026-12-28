@@ -96,9 +96,10 @@ public:
     // Pose of each die's mesh right now (labels already applied). Valid
     // before the first match too: the dice wait at waitingPoses().
     std::vector<sim::Pose> dicePoses() const;
-    // The text on each of a die's label slots (its shape's readings) this
-    // turn: its face values in the standard layout. Before a match, the
-    // standard faces.
+    // The text on each of a die's label slots (its shape's readings): its
+    // face values in the standard layout. A roll that brings new faces shows
+    // the old ones until the die's mid-tumble label switch. Before a match,
+    // the standard faces.
     std::vector<std::string> labelTexts(std::size_t die) const;
 
     // The current turn's roll; empty until the first roll of the match.
@@ -137,6 +138,7 @@ private:
     sim::RollPlayback playback_;
     double simMilliseconds_ = 0;
     std::vector<RestingDie> rest_; // between rolls
+    std::vector<std::vector<std::string>> textsBeforeRoll_; // each die's label texts when the roll started
     std::array<double, kNumPlayers> scoreFrom_{};
     float scoreTime_ = 0; // since the last reveal
 };
