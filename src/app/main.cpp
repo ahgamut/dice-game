@@ -1,6 +1,7 @@
 // dice_game: GUI entry point. The 3D tray renders behind an ImGui HUD; the
 // match itself (rules, bot, roll animation, reveal) runs in app::GameFlow.
-// You are player 0 and play against a bot.
+// You are player 0 and play against a bot. A start screen picks the match
+// options; a game-over popup ends it.
 
 #include <algorithm>
 #include <cfloat>
@@ -46,6 +47,7 @@ struct AppState {
     app::GameSettings pending;
     bool randomSeed = true;
 
+    bool startScreen = true; // the start overlay is up
     bool showSettings = false;
     bool showTrajectories = false;
     bool gameOverShown = false; // the popup opened once for this match
@@ -61,6 +63,18 @@ void startMatch(AppState& s) {
     if (s.randomSeed) s.pending.seed = freshSeed();
     s.flow.newMatch(s.pending);
     s.gameOverShown = false;
+    s.startScreen = false;
+}
+
+// Natively, text grows with the window (and starts a bit larger than ImGui's
+// default). The web build keeps the default size.
+void updateFontScale() {
+#ifndef __EMSCRIPTEN__
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    if (size.x <= 0 || size.y <= 0) return;
+    const float fit = std::min(size.x / 1280.0f, size.y / 800.0f);
+    ImGui::GetStyle().FontScaleMain = 1.2f * std::min(std::max(fit, 0.8f), 2.5f);
+#endif
 }
 
 const char* playerName(PlayerIndex p) { return p == kHuman ? "You" : "Bot"; }
@@ -103,34 +117,14 @@ DieIndex dieUnderMouse(const AppState& s) {
     return -1;
 }
 
-// --- drawing helpers --------------------------------------------------------------
+// --- scene overlay ----------------------------------------------------------------
 
-// Text in a rounded pill centered at `center`.
-void drawPill(ImDrawList* dl, ImVec2 center, const char* text, float fontSize, ImU32 textColor, ImU32 fill) {
-    const ImVec2 size = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
-    const ImVec2 pad(fontSize * 0.45f, fontSize * 0.18f);
-    const ImVec2 lo(center.x - size.x / 2 - pad.x, center.y - size.y / 2 - pad.y);
-    const ImVec2 hi(center.x + size.x / 2 + pad.x, center.y + size.y / 2 + pad.y);
-    dl->AddRectFilled(lo, hi, fill, (hi.y - lo.y) / 2);
-    dl->AddText(ImGui::GetFont(), fontSize, ImVec2(center.x - size.x / 2, center.y - size.y / 2), textColor, text);
-}
-
-float easeOutBack(float t) {
-    t = std::min(std::max(t, 0.0f), 1.0f);
-    const float c = 1.7f, u = t - 1;
-    return 1 + (c + 1) * u * u * u + c * u * u;
-}
-
-// Owner tags and revealed values floating over the dice; hover ring while
-// picking; optional trajectory overlay.
+// Hover ring while picking; optional trajectory overlay.
 void drawSceneOverlay(AppState& s) {
     if (!s.flow.hasMatch()) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     const gfx::Camera& cam = s.scene.camera();
-    const Match& m = s.flow.match();
-    const Stage stage = s.flow.stage();
     const std::vector<sim::Pose> poses = s.flow.dicePoses();
-    const float base = ImGui::GetFontSize();
     const float edge = s.flow.rollConfig().dieEdge;
 
     if (s.showTrajectories && !s.flow.playback().empty()) {
@@ -160,43 +154,15 @@ void drawSceneOverlay(AppState& s) {
         }
     }
 
-    if (stage == Stage::HumanPick) {
-        const DieIndex hover = ImGui::GetIO().WantCaptureMouse ? -1 : dieUnderMouse(s);
-        for (DieIndex d = 0; d < kNumDice; ++d) {
-            ImVec2 p;
-            const sim::Vec3f above{poses[d].position.x, poses[d].position.y + 0.9f * edge, poses[d].position.z};
-            if (!toScreen(cam, above, p)) continue;
-            char text[64];
-            std::snprintf(text, sizeof text, "%s  [%d]", m.die(d).name.c_str(), d + 1);
-            drawPill(dl, p, text, base, IM_COL32_WHITE, ImGui::GetColorU32(toImColor(m.die(d).color, hover == d ? 0.95f : 0.6f)));
-            if (hover == d) {
-                ImVec2 c, side;
-                toScreen(cam, poses[d].position, c);
-                toScreen(cam, {poses[d].position.x + 0.85f * edge, poses[d].position.y, poses[d].position.z}, side);
+    if (s.flow.stage() == Stage::HumanPick && !ImGui::GetIO().WantCaptureMouse) {
+        const DieIndex d = dieUnderMouse(s);
+        if (d >= 0) {
+            ImVec2 c, side;
+            const sim::Vec3f& p = poses[d].position;
+            if (toScreen(cam, p, c) && toScreen(cam, {p.x + 0.85f * edge, p.y, p.z}, side)) {
                 dl->AddCircle(c, distance(c, side), IM_COL32(255, 255, 255, 200), 0, 2.5f);
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             }
-        }
-        return;
-    }
-
-    // Who owns which die, once assigned (hidden while the dice tumble).
-    const bool assigned = stage == Stage::ReadyToRoll || stage == Stage::Settling || s.flow.valuesRevealed();
-    if (!assigned) return;
-    for (PlayerIndex p = 0; p < kNumPlayers; ++p) {
-        const DieIndex d = m.dieOf(p);
-        ImVec2 tag;
-        const sim::Vec3f above{poses[d].position.x, poses[d].position.y + 0.9f * edge, poses[d].position.z};
-        if (!toScreen(cam, above, tag)) continue;
-        const ImVec4 who = p == kHuman ? kYouColor : kBotColor;
-        drawPill(dl, tag, playerName(p), base, IM_COL32(20, 20, 20, 255), ImGui::GetColorU32(ImVec4(who.x, who.y, who.z, 0.9f)));
-        if (s.flow.valuesRevealed()) {
-            // The value pops up above the tag.
-            const float pop = easeOutBack(s.flow.stageSeconds() / 0.35f);
-            const std::string text = "+" + valueText(m.currentRoll().valueOfDie[d]);
-            const float size = base * 2.0f * std::max(pop, 0.01f);
-            drawPill(dl, ImVec2(tag.x, tag.y - base * 1.9f), text.c_str(), size, IM_COL32_WHITE,
-                     ImGui::GetColorU32(toImColor(m.die(d).color, 0.85f)));
         }
     }
 }
@@ -376,6 +342,8 @@ void showActionPanel(AppState& s) {
         const bool youWon = m.winner() == kHuman;
         bigText(youWon ? "You win!" : "The bot wins");
         if (primaryButton("Play again  [Space]") || confirm) startMatch(s);
+        ImGui::SameLine();
+        if (ImGui::Button("New game...", ImVec2(0, ImGui::GetFrameHeight() * 1.4f))) s.startScreen = true;
         break;
     }
     }
@@ -407,8 +375,65 @@ void showGameOverPopup(AppState& s) {
         startMatch(s);
     }
     ImGui::SameLine();
+    if (ImGui::Button("New game...", ImVec2(ImGui::GetFontSize() * 8, 0))) {
+        ImGui::CloseCurrentPopup();
+        s.startScreen = true;
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Look at the table", ImVec2(ImGui::GetFontSize() * 8, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
         ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+// Overlay before each new game: the title and the match options.
+void showStartScreen(AppState& s) {
+    if (!s.startScreen) return;
+    if (!ImGui::IsPopupOpen("Start")) ImGui::OpenPopup("Start");
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y * 0.45f), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * 24, 0), ImVec2(FLT_MAX, FLT_MAX));
+    if (!ImGui::BeginPopupModal("Start", nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+                                    ImGuiWindowFlags_NoSavedSettings))
+        return;
+    auto centered = [](const char* text) {
+        const float avail = ImGui::GetContentRegionAvail().x, w = ImGui::CalcTextSize(text).x;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (avail - w) / 2));
+        ImGui::TextUnformatted(text);
+    };
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 3.0f);
+    centered("dice game");
+    ImGui::PopFont();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    centered("Take a die, roll, and reach the target score first.");
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+
+    // Match options. Dice shape and colors will go in their own section.
+    ImGui::SeparatorText("Match");
+    int target = static_cast<int>(s.pending.targetScore);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("target score").x -
+                            ImGui::GetStyle().ItemInnerSpacing.x);
+    if (ImGui::SliderInt("target score", &target, 5, 100)) s.pending.targetScore = target;
+    for (int preset : {20, 30, 50, 100}) {
+        if (preset != 20) ImGui::SameLine();
+        char label[8];
+        std::snprintf(label, sizeof label, "%d", preset);
+        const bool current = target == preset;
+        if (current) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        if (ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 3, 0))) s.pending.targetScore = preset;
+        if (current) ImGui::PopStyleColor();
+    }
+
+    ImGui::Spacing();
+    ImGui::Spacing();
+    const bool keys = !ImGui::GetIO().WantTextInput &&
+                      (ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false));
+    if (ImGui::Button("Start  [Space]", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight() * 1.6f)) || keys) {
+        ImGui::CloseCurrentPopup();
+        startMatch(s);
+    }
     ImGui::EndPopup();
 }
 
@@ -428,9 +453,6 @@ void showSettings(AppState& s) {
     const float width = ImGui::GetFontSize() * 11;
 
     ImGui::SeparatorText("Next match");
-    int target = static_cast<int>(s.pending.targetScore);
-    ImGui::SetNextItemWidth(width);
-    if (ImGui::SliderInt("target score", &target, 5, 100)) s.pending.targetScore = target;
     const std::vector<std::string> bots = botNames();
     ImGui::SetNextItemWidth(width);
     if (ImGui::BeginCombo("bot", s.pending.bot.c_str())) {
@@ -444,19 +466,20 @@ void showSettings(AppState& s) {
     ImGui::InputScalar("seed", ImGuiDataType_U64, &s.pending.seed, nullptr, nullptr, "%016llX",
                        ImGuiInputTextFlags_CharsHexadecimal);
     ImGui::EndDisabled();
-    ImGui::TextDisabled("This match: seed %016llX", static_cast<unsigned long long>(s.flow.settings().seed));
+    if (s.flow.hasMatch())
+        ImGui::TextDisabled("This match: seed %016llX", static_cast<unsigned long long>(s.flow.settings().seed));
 
-    const bool inProgress = s.flow.stage() != Stage::GameOver && !s.flow.match().history().empty();
+    const bool inProgress = s.flow.hasMatch() && s.flow.stage() != Stage::GameOver && !s.flow.match().history().empty();
     if (!s.confirmNewMatch) {
-        if (ImGui::Button("Start new match")) {
+        if (ImGui::Button("New game...")) {
             if (inProgress) s.confirmNewMatch = true;
-            else startMatch(s);
+            else s.startScreen = true;
         }
     } else {
         ImGui::TextColored(kYouColor, "Abandon the current match?");
         if (ImGui::Button("Yes, start over")) {
             s.confirmNewMatch = false;
-            startMatch(s);
+            s.startScreen = true;
         }
         ImGui::SameLine();
         if (ImGui::Button("Keep playing")) s.confirmNewMatch = false;
@@ -481,8 +504,8 @@ void showSettings(AppState& s) {
         if (ImGui::SliderFloat("gravity", &config.gravity, 50.0f, 800.0f, "%.0f")) s.flow.setRollConfig(config);
         ImGui::TextDisabled("Changes the animation only, from the next roll.");
         ImGui::Checkbox("trajectories and up normals", &s.showTrajectories);
-        ImGui::Text("Stage: %s", app::stageName(s.flow.stage()));
-        if (!s.flow.playback().empty()) {
+        if (s.flow.hasMatch()) ImGui::Text("Stage: %s", app::stageName(s.flow.stage()));
+        if (s.flow.hasMatch() && !s.flow.playback().empty()) {
             const sim::RollResult& r = s.flow.playback().roll();
             ImGui::Text("Throw %016llX: %zu frames, %.2f s, %zu hops, sim %.1f ms",
                         static_cast<unsigned long long>(s.flow.match().currentRoll().throwSeed), r.trajectory.frameCount(),
@@ -511,9 +534,12 @@ void drawBackground(AppState& s) {
 
 void showGui(AppState& s) {
     drawSceneOverlay(s);
-    showScoreboard(s);
-    showActionPanel(s);
-    showGameOverPopup(s);
+    if (s.flow.hasMatch()) {
+        showScoreboard(s);
+        if (!s.startScreen) showActionPanel(s);
+        showGameOverPopup(s);
+    }
+    showStartScreen(s);
     showSettings(s);
 }
 
@@ -521,7 +547,6 @@ void showGui(AppState& s) {
 
 int main(int, char**) {
     AppState state;
-    startMatch(state);
 
     HelloImGui::RunnerParams params;
     params.appWindowParams.windowTitle = "Dice";
@@ -541,6 +566,7 @@ int main(int, char**) {
     params.callbacks.BeforeExit = [&state] { state.scene.shutdown(); };
     params.callbacks.CustomBackground = [&state] { drawBackground(state); };
     params.callbacks.ShowGui = [&state] { showGui(state); };
+    params.callbacks.PreNewFrame = [] { updateFontScale(); };
 
     HelloImGui::Run(params);
     return 0;
