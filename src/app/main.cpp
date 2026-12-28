@@ -39,6 +39,11 @@ constexpr float kFadeSeconds = 0.12f;
 constexpr float kBlurSeconds = 0.25f;
 // The inspector's die view, in font heights.
 constexpr float kInspectSize = 14.0f;
+// Space kept clear around full-width boxes on compact screens.
+constexpr float kMargin = 8.0f;
+
+// Width a full-width box gets on a compact screen.
+float compactWidth() { return ImGui::GetMainViewport()->WorkSize.x - 2 * kMargin; }
 
 constexpr ImVec4 kYouColor{0.95f, 0.75f, 0.25f, 1.0f};
 constexpr ImVec4 kBotColor{0.62f, 0.68f, 0.80f, 1.0f};
@@ -80,6 +85,7 @@ struct AppState {
     int inspected = -1;
     glm::quat inspectTurn{1, 0, 0, 0};
     GLuint inspectTexture = 0;
+    float inspectSide = 0; // the die view's size this frame
     bool randomSeed = true;
 
     // Each die's numbers as shown, and their strength, easing toward 1 or
@@ -280,11 +286,13 @@ void scoreRow(const AppState& s, PlayerIndex p) {
     ImGui::SameLine();
     if (p == kHuman) ImGui::TextColored(kYouColor, "You");
     else ImGui::TextColored(kBotColor, "Bot (%s)", s.flow.bot().name().c_str());
-    ImGui::SameLine(ImGui::GetFontSize() * 8);
+    // Compact: the bar on its own line across the box.
+    if (!s.compact) ImGui::SameLine(ImGui::GetFontSize() * 8);
     const double shown = s.flow.displayedScore(p), target = m.config().targetScore;
     const std::string label = formatScore(shown, m.score(p)) + " / " + formatScore(target, target);
     ImGui::PushStyleColor(ImGuiCol_PlotHistogram, p == kHuman ? kYouColor : kBotColor);
-    ImGui::ProgressBar(static_cast<float>(std::min(shown / target, 1.0)), ImVec2(ImGui::GetFontSize() * 12, 0), label.c_str());
+    ImGui::ProgressBar(static_cast<float>(std::min(shown / target, 1.0)),
+                       ImVec2(s.compact ? -FLT_MIN : ImGui::GetFontSize() * 12, 0), label.c_str());
     ImGui::PopStyleColor();
 }
 
@@ -328,8 +336,15 @@ void historyTable(const AppState& s) {
 
 void showScoreboard(AppState& s) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 12, vp->WorkPos.y + 12), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Scoreboard", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar);
+    if (s.compact) {
+        // Across the top of the screen.
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + kMargin, vp->WorkPos.y + kMargin), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(compactWidth(), 0), ImVec2(compactWidth(), FLT_MAX));
+    } else {
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 12, vp->WorkPos.y + 12), ImGuiCond_FirstUseEver);
+    }
+    ImGui::Begin("Scoreboard", nullptr,
+                 ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | (s.compact ? ImGuiWindowFlags_NoMove : 0));
     const Match& m = s.flow.match();
     ImGui::Text("Turn %d", m.turn());
     ImGui::SameLine();
@@ -352,17 +367,17 @@ void showScoreboard(AppState& s) {
 }
 
 // A button tinted with a die's color.
-bool dieButton(const DieSpec& die, const char* label) {
+bool dieButton(const DieSpec& die, const char* label, float width) {
     ImGui::PushStyleColor(ImGuiCol_Button, toImColor(die.color, 0.75f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, toImColor(die.color, 0.95f));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, toImColor(die.color, 1.0f));
-    const bool pressed = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 11, ImGui::GetFrameHeight() * 1.4f));
+    const bool pressed = ImGui::Button(label, ImVec2(width, ImGui::GetFrameHeight() * 1.4f));
     ImGui::PopStyleColor(3);
     return pressed;
 }
 
-bool primaryButton(const char* label) {
-    return ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 12, ImGui::GetFrameHeight() * 1.4f));
+bool primaryButton(const char* label, bool fullWidth = false) {
+    return ImGui::Button(label, ImVec2(fullWidth ? -FLT_MIN : ImGui::GetFontSize() * 12, ImGui::GetFrameHeight() * 1.4f));
 }
 
 void bigText(const char* text) {
@@ -378,8 +393,10 @@ void showActionPanel(AppState& s) {
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y - 16), ImGuiCond_Always,
                             ImVec2(0.5f, 1.0f));
     ImGui::SetNextWindowBgAlpha(0.8f);
-    // A minimum width keeps the centered panel from jittering as its text changes.
-    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * 30, 0), ImVec2(FLT_MAX, FLT_MAX));
+    // A minimum width keeps the centered panel from jittering as its text
+    // changes; compact screens get the full width.
+    if (s.compact) ImGui::SetNextWindowSizeConstraints(ImVec2(compactWidth(), 0), ImVec2(compactWidth(), FLT_MAX));
+    else ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * 30, 0), ImVec2(FLT_MAX, FLT_MAX));
     ImGui::Begin("Action", nullptr,
                  ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
@@ -388,6 +405,8 @@ void showActionPanel(AppState& s) {
     const bool keys = !io.WantCaptureKeyboard && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const bool confirm = keys && (ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false));
     char buf[160];
+    // Compact: text wraps inside the fixed width, buttons fill it.
+    if (s.compact) ImGui::PushTextWrapPos(0.0f);
 
     switch (s.flow.stage()) {
     case Stage::BotThinking:
@@ -410,12 +429,16 @@ void showActionPanel(AppState& s) {
             ImGui::TextDisabled("Click a die on the table to look at all its faces.");
         }
         DieIndex chosen = -1;
-        // Three buttons per row; keys 1..6 follow the dice's order on the table.
+        // Three buttons per row (two, filling the width, when compact); keys
+        // 1..6 follow the dice's order on the table.
+        const int perRow = s.compact ? 2 : 3;
+        const float buttonWidth = s.compact ? (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2
+                                            : ImGui::GetFontSize() * 11;
         int shown = 0;
         for (DieIndex d : m.freeDice()) {
-            if (shown++ % 3) ImGui::SameLine();
-            std::snprintf(buf, sizeof buf, "Take %s  [%d]", m.die(d).name.c_str(), d + 1);
-            if (dieButton(m.die(d), buf)) chosen = d;
+            if (shown++ % perRow) ImGui::SameLine();
+            std::snprintf(buf, sizeof buf, s.compact ? "Take %s" : "Take %s  [%d]", m.die(d).name.c_str(), d + 1);
+            if (dieButton(m.die(d), buf, buttonWidth)) chosen = d;
             if (keys && ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + d), false)) chosen = d;
         }
         if (m.firstPicker() == kHuman)
@@ -433,7 +456,7 @@ void showActionPanel(AppState& s) {
             std::snprintf(buf, sizeof buf, "You took %s; the bot gets %s", m.die(mine).name.c_str(), m.die(theirs).name.c_str());
         bigText(buf);
         if (m.numDice() > 2) ImGui::TextDisabled("All dice are rolled; the others score for nobody.");
-        if (primaryButton("Roll  [Space]") || confirm) s.flow.roll();
+        if (primaryButton(s.compact ? "Roll" : "Roll  [Space]", s.compact) || confirm) s.flow.roll();
         break;
     }
     case Stage::Rolling:
@@ -452,18 +475,20 @@ void showActionPanel(AppState& s) {
         if (m.score(kHuman) >= target && m.score(kBotPlayer) >= target)
             ImGui::TextColored(kYouColor, "Both reached %s with equal totals, so play continues!",
                                formatScore(target, target).c_str());
-        if (primaryButton("Next turn  [Space]") || confirm) s.flow.nextTurn();
+        if (primaryButton(s.compact ? "Next turn" : "Next turn  [Space]", s.compact) || confirm) s.flow.nextTurn();
         break;
     }
     case Stage::GameOver: {
         const bool youWon = m.winner() == kHuman;
         bigText(youWon ? "You win!" : "The bot wins");
-        if (primaryButton("Play again  [Space]") || confirm) startMatch(s);
-        ImGui::SameLine();
-        if (ImGui::Button("New game...", ImVec2(0, ImGui::GetFrameHeight() * 1.4f))) s.screen = AppState::Screen::Selection;
+        if (primaryButton(s.compact ? "Play again" : "Play again  [Space]", s.compact) || confirm) startMatch(s);
+        if (!s.compact) ImGui::SameLine();
+        if (ImGui::Button("New game...", ImVec2(s.compact ? -FLT_MIN : 0, ImGui::GetFrameHeight() * 1.4f)))
+            s.screen = AppState::Screen::Selection;
         break;
     }
     }
+    if (s.compact) ImGui::PopTextWrapPos();
     ImGui::End();
 }
 
@@ -476,9 +501,11 @@ void showGameOverPopup(AppState& s) {
         s.gameOverShown = true;
     }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y * 0.4f), ImGuiCond_Appearing,
-                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y * 0.4f),
+                            s.compact ? ImGuiCond_Always : ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (s.compact) ImGui::SetNextWindowSizeConstraints(ImVec2(compactWidth(), 0), ImVec2(compactWidth(), FLT_MAX));
     if (!ImGui::BeginPopupModal("Game over", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (s.compact) ImGui::PushTextWrapPos(0.0f);
     const bool youWon = m.winner() == kHuman;
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 2.2f);
     ImGui::TextColored(youWon ? kYouColor : kBotColor, youWon ? "You win!" : "The bot wins");
@@ -489,18 +516,20 @@ void showGameOverPopup(AppState& s) {
     ImGui::Spacing();
     const bool again = !ImGui::GetIO().WantTextInput &&
                        (ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false));
-    if (ImGui::Button("Play again  [Space]", ImVec2(0, 0)) || again) {
+    // Side by side, or stacked across the box when compact.
+    const ImVec2 button(s.compact ? -FLT_MIN : 0, s.compact ? ImGui::GetFrameHeight() * 1.4f : 0);
+    if (ImGui::Button(s.compact ? "Play again" : "Play again  [Space]", button) || again) {
         ImGui::CloseCurrentPopup();
         startMatch(s);
     }
-    ImGui::SameLine();
-    if (ImGui::Button("New game...", ImVec2(0, 0))) {
+    if (!s.compact) ImGui::SameLine();
+    if (ImGui::Button("New game...", button)) {
         ImGui::CloseCurrentPopup();
         s.screen = AppState::Screen::Selection;
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Look at the table", ImVec2(0, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
-        ImGui::CloseCurrentPopup();
+    if (!s.compact) ImGui::SameLine();
+    if (ImGui::Button("Look at the table", button) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    if (s.compact) ImGui::PopTextWrapPos();
     ImGui::EndPopup();
 }
 
@@ -510,7 +539,9 @@ bool beginOverlay(const char* id, float minWidthEm) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y * 0.45f), ImGuiCond_Always,
                             ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * minWidthEm, 0), ImVec2(FLT_MAX, FLT_MAX));
+    // At least minWidthEm wide, but never wider than the screen.
+    const float fit = compactWidth();
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(ImGui::GetFontSize() * minWidthEm, fit), 0), ImVec2(fit, FLT_MAX));
     return ImGui::BeginPopupModal(id, nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
                                       ImGuiWindowFlags_NoSavedSettings);
@@ -548,7 +579,7 @@ void showTitleScreen(AppState& s) {
     ImGui::PopStyleColor();
     ImGui::Spacing();
     ImGui::Spacing();
-    if (wideButton("Start  [Space]") || confirmKey()) {
+    if (wideButton(s.compact ? "Start" : "Start  [Space]") || confirmKey()) {
         ImGui::CloseCurrentPopup();
         s.screen = AppState::Screen::Selection;
         s.selectionReady = false;
@@ -590,7 +621,7 @@ void showSelectionScreen(AppState& s) {
     // 3. The dice: a counter per shape, 2 to 6 in all.
     ImGui::SeparatorText("Dice");
     const int total = totalDice(s);
-    if (ImGui::BeginTable("dice", 3, ImGuiTableFlags_SizingStretchSame)) {
+    if (ImGui::BeginTable("dice", s.compact ? 2 : 3, ImGuiTableFlags_SizingStretchSame)) {
         for (std::size_t i = 0; i < kAllShapes.size(); ++i) {
             ImGui::TableNextColumn();
             ImGui::PushID(static_cast<int>(i));
@@ -622,7 +653,7 @@ void showSelectionScreen(AppState& s) {
     const bool keys = enoughDice && s.selectionReady && confirmKey();
     s.selectionReady = true;
     ImGui::BeginDisabled(!enoughDice);
-    const bool play = wideButton("Play  [Space]");
+    const bool play = wideButton(s.compact ? "Play" : "Play  [Space]");
     ImGui::EndDisabled();
     if (play || keys) {
         ImGui::CloseCurrentPopup();
@@ -639,7 +670,13 @@ std::string glString(GLenum name) {
 void showSettings(AppState& s) {
     if (!s.showSettings) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 12, vp->WorkPos.y + 12), ImGuiCond_FirstUseEver, ImVec2(1, 0));
+    if (s.compact) {
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + kMargin, vp->WorkPos.y + kMargin), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(compactWidth(), vp->WorkSize.y - 2 * kMargin));
+    } else {
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 12, vp->WorkPos.y + 12), ImGuiCond_FirstUseEver,
+                                ImVec2(1, 0));
+    }
     if (!ImGui::Begin("Settings", &s.showSettings, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::End();
         return;
@@ -721,6 +758,8 @@ void drawBackground(AppState& s) {
     const ImGuiIO& io = ImGui::GetIO();
     // Compact screens: the dice on fixed grid spots, the camera on them.
     s.compact = isCompact(io.DisplaySize);
+    // The inspector's die view: its usual size, or 60% of the shorter side.
+    s.inspectSide = std::min(kInspectSize * ImGui::GetFontSize(), 0.6f * std::min(io.DisplaySize.x, io.DisplaySize.y));
     s.flow.setCompact(s.compact);
     s.scene.options.focusArea = s.compact;
     if (s.compact) {
@@ -788,7 +827,7 @@ void drawBackground(AppState& s) {
         gfx::DieDrawable die = dice[static_cast<std::size_t>(s.inspected)];
         die.pose.orientation = {s.inspectTurn.x, s.inspectTurn.y, s.inspectTurn.z, s.inspectTurn.w};
         die.labelStrength = 1;
-        s.inspectTexture = s.scene.renderDiePreview(die, static_cast<int>(kInspectSize * ImGui::GetFontSize() * io.DisplayFramebufferScale.x));
+        s.inspectTexture = s.scene.renderDiePreview(die, static_cast<int>(s.inspectSide * io.DisplayFramebufferScale.x));
     }
 }
 
@@ -813,12 +852,16 @@ void showInspector(AppState& s) {
     }
     const DieSpec& die = s.flow.match().die(s.inspected);
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 12, vp->WorkPos.y + vp->WorkSize.y * 0.35f),
-                            ImGuiCond_FirstUseEver, ImVec2(1, 0.5f));
+    if (s.compact)
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y * 0.45f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    else
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 12, vp->WorkPos.y + vp->WorkSize.y * 0.35f),
+                                ImGuiCond_FirstUseEver, ImVec2(1, 0.5f));
     bool open = true;
     const std::string title = die.name + "###inspect";
     if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-        const float side = kInspectSize * ImGui::GetFontSize();
+        const float side = s.inspectSide;
         ImGui::InvisibleButton("##turn", ImVec2(side, side));
         const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
         if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
